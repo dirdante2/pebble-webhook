@@ -16,6 +16,7 @@ const (
 	AreaDictation  = "auswertung"
 	AreaResearch   = "recherche"
 	AreaImage      = "bilder"
+	AreaMail       = "mail"
 )
 
 // Step: ein Eintrag der Reihenfolge eines Bereichs – Zugang, Modell, Preise (USD; Tokens je 1 Mio.) und Monatslimit.

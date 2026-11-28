@@ -1,11 +1,17 @@
 package app
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"pebble-webhook/internal/schluessel"
 	"pebble-webhook/internal/store"
@@ -76,29 +82,138 @@ func (s *System) adminNeedsPasskey() bool {
 	return true
 }
 
-// handleRecoveryLogin: Admin ohne Passkey für die neue Adresse meldet sich mit seinem Wiederherstellungscode und
-// bekommt einen Einmal-Link für den Passkey. Nur solange kein Admin einen gültigen Passkey hat.
-func (s *System) handleRecoveryLogin(w http.ResponseWriter, r *http.Request) {
-	if !s.allow("codeanmeldung:"+s.clientIP(r), 5) {
+// Anmeldung mit Code nennt erst den Kontonamen; die Seite zeigt dann das Datum seines Codes. Unbekannte Namen
+// (und Nicht-Admins) bekommen ein Scheindatum, je Name immer dasselbe – so verrät die Antwort nicht, ob es das Konto
+// gibt. Fehlversuche sammelt kv „codeanmeldung_fehl“; Admins sehen sie auf der Statusseite.
+const (
+	recoverySaltKV  = "codeanmeldung_salz"
+	recoveryFailsKV = "codeanmeldung_fehl"
+	fakeSpread      = 60 * 24 * time.Hour // Scheindatum: ± 2 Monate um das Anlagedatum des ersten Nutzers
+)
+
+// recoveryAdmins: Admins mit diesem Namen, die den Weg über den Code brauchen.
+func (s *System) recoveryAdmins(name string) []*store.User {
+	name = strings.TrimSpace(name)
+	users, _ := s.DB.Users()
+	var out []*store.User
+	for _, u := range users {
+		if u.Admin() && u.LockedAt == 0 && u.KeyWrap != "" && name != "" && strings.EqualFold(strings.TrimSpace(u.Name), name) && s.needsPasskey(u.ID) {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// fakeCodeSince: Scheindatum je Name aus einem einmal zufällig gesetzten Salz, nie in der Zukunft.
+func (s *System) fakeCodeSince(name string) int64 {
+	salt, _ := s.DB.Get(recoverySaltKV)
+	if salt == "" {
+		salt = store.NewID()
+		s.DB.Set(recoverySaltKV, salt)
+	}
+	var base int64
+	if users, _ := s.DB.Users(); len(users) > 0 {
+		base = users[0].CreatedAt
+	}
+	return fakeSince(salt, name, base, store.Now())
+}
+
+func fakeSince(salt, name string, base, now int64) int64 {
+	m := hmac.New(sha256.New, []byte(salt))
+	m.Write([]byte(strings.ToLower(strings.TrimSpace(name))))
+	spread := fakeSpread.Milliseconds()
+	at := base - spread + int64(binary.BigEndian.Uint64(m.Sum(nil))%uint64(2*spread+1))
+	if at > now {
+		at = 2*base - at // an base gespiegelt: fest je Name, nie in der Zukunft
+	}
+	return min(at, now)
+}
+
+// recoveryFails: gesammelte Fehlversuche bis „Gesehen“.
+type recoveryFails struct {
+	Count int      `json:"anzahl"`
+	Names []string `json:"namen"`
+	Last  int64    `json:"zuletzt"`
+}
+
+func (s *System) recoveryFails() recoveryFails {
+	var f recoveryFails
+	if v, _ := s.DB.Get(recoveryFailsKV); v != "" {
+		json.Unmarshal([]byte(v), &f)
+	}
+	return f
+}
+
+func (s *System) noteRecoveryFail(name string) {
+	s.recoveryMu.Lock()
+	defer s.recoveryMu.Unlock()
+	f := s.recoveryFails()
+	f.Count++
+	f.Last = store.Now()
+	name = strings.TrimSpace(name)
+	if r := []rune(name); len(r) > 40 {
+		name = string(r[:40])
+	}
+	if !slices.Contains(f.Names, name) && len(f.Names) < 20 {
+		f.Names = append(f.Names, name)
+	}
+	b, _ := json.Marshal(f)
+	s.DB.Set(recoveryFailsKV, string(b))
+	logf("Anmeldung mit Wiederherstellungscode fehlgeschlagen (Name %q, %d. Versuch)", name, f.Count)
+}
+
+// handleRecoveryFailsSeen: Admin hat die Fehlversuche gesehen.
+func (s *System) handleRecoveryFailsSeen(w http.ResponseWriter, r *http.Request) {
+	s.recoveryMu.Lock()
+	s.DB.Set(recoveryFailsKV, "")
+	s.recoveryMu.Unlock()
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// handleRecoveryDate: Datum des Codes zum Kontonamen (echt oder Schein).
+func (s *System) handleRecoveryDate(w http.ResponseWriter, r *http.Request) {
+	if !s.allow("codedatum:"+s.clientIP(r), 10) {
 		writeErr(w, http.StatusTooManyRequests, "limit", "Zu viele Versuche")
 		return
 	}
 	var in struct {
-		Code string `json:"code"`
+		Name string `json:"name"`
 	}
-	if readJSON(r, &in) != nil || strings.TrimSpace(in.Code) == "" {
-		writeErr(w, 400, "ungueltig", "Code fehlt")
+	if readJSON(r, &in) != nil || strings.TrimSpace(in.Name) == "" {
+		writeErr(w, 400, "ungueltig", "Kontoname fehlt")
 		return
 	}
 	if !s.adminNeedsPasskey() {
 		writeErr(w, http.StatusForbidden, "nicht_noetig", "Anmelden mit Passkey – der Admin lädt Nutzer mit Code neu ein")
 		return
 	}
-	users, _ := s.DB.Users()
-	for _, u := range users {
-		if !u.Admin() || u.LockedAt > 0 || u.KeyWrap == "" || !s.needsPasskey(u.ID) {
-			continue
-		}
+	at := s.fakeCodeSince(in.Name)
+	if us := s.recoveryAdmins(in.Name); len(us) > 0 {
+		at = s.DB.CodeSince(us[0])
+	}
+	writeJSON(w, 200, map[string]any{"code_seit": at})
+}
+
+// handleRecoveryLogin: Admin ohne Passkey für die neue Adresse meldet sich mit Kontoname und Wiederherstellungscode
+// und bekommt einen Einmal-Link für den Passkey. Nur solange kein Admin einen gültigen Passkey hat.
+func (s *System) handleRecoveryLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.allow("codeanmeldung:"+s.clientIP(r), 5) {
+		writeErr(w, http.StatusTooManyRequests, "limit", "Zu viele Versuche")
+		return
+	}
+	var in struct {
+		Name string `json:"name"`
+		Code string `json:"code"`
+	}
+	if readJSON(r, &in) != nil || strings.TrimSpace(in.Code) == "" || strings.TrimSpace(in.Name) == "" {
+		writeErr(w, 400, "ungueltig", "Kontoname oder Code fehlt")
+		return
+	}
+	if !s.adminNeedsPasskey() {
+		writeErr(w, http.StatusForbidden, "nicht_noetig", "Anmelden mit Passkey – der Admin lädt Nutzer mit Code neu ein")
+		return
+	}
+	for _, u := range s.recoveryAdmins(in.Name) {
 		dek, err := schluessel.Unwrap(in.Code, u.KeyWrap, u.ID)
 		if err != nil || dek.ID() != u.KeyID {
 			continue
@@ -116,7 +231,8 @@ func (s *System) handleRecoveryLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"token": token})
 		return
 	}
-	writeErr(w, http.StatusForbidden, "code", "Code falsch")
+	s.noteRecoveryFail(in.Name)
+	writeErr(w, http.StatusForbidden, "code", "Kontoname oder Code falsch")
 }
 
 // restoreUserKey: Schlüsseldatei eines Nutzers aus seinem Code schreiben (falls sie fehlt), Daten öffnen und – ist

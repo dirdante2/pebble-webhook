@@ -195,6 +195,8 @@ type Job struct {
 	// überschriebe ein Worker, der den Auftrag vorher geladen hat, eine inzwischen gesendete Erinnerung.
 	FlagsChanged bool
 	DeletedAt    int64 // im Papierkorb seit; 0 = sichtbar
+	// Art: notiz | termin | sendung | planung – nur gelesen; syncArt leitet sie aus mode und den Zusatztabellen ab.
+	Art string
 }
 
 type Planning struct {
@@ -307,13 +309,22 @@ var SchemaVersion = len(migrations)
 // migrations: Eintrag i hebt die Datenbank eines Nutzers von Stand i auf i+1 und läuft samt neuem Stand in einer
 // Transaktion (scheitert er, bleibt die Datenbank auf Stand i). Eintrag 0 bleibt leer: Stand 1 ist migrateBase.
 var migrations = []func(tx *sql.Tx, uid int64) error{
-	nil,              // Stand 1: migrateBase (Endstand bis 2.x)
-	splitByUser,      // Stand 2 (3.0.0): Daten eines Nutzers – Anmeldung und Systemwerte liegen in system.db
-	itemFactsToNotes, // Stand 3 (4.5.0): Eckdaten nur an der Notiz, Spalte list_items.facts fällt weg
+	nil,               // Stand 1: migrateBase (Endstand bis 2.x)
+	splitByUser,       // Stand 2 (3.0.0): Daten eines Nutzers – Anmeldung und Systemwerte liegen in system.db
+	itemFactsToNotes,  // Stand 3 (4.5.0): Eckdaten nur an der Notiz, Spalte list_items.facts fällt weg
+	shipmentsStep,     // Stand 4 (4.9.0): Sendungsverfolgung und Mail-Eingang (shipments, mails)
+	shipmentItemsStep, // Stand 5 (4.9.0): Listenpunkte je Artikel einer Sendung (list_items.shipment_id)
+	shipmentJobStep,   // Stand 6 (4.9.0): Sendung = Notiz (shipments.job_id), Folgemails angehängt (jobs.parent_id)
+	appointmentsStep,  // Stand 7 (4.9.0): Termine in appointments; Termin-Spalten verlassen jobs
+	jobArtStep,        // Stand 8 (4.9.0): feste Art je Notiz (jobs.art)
+	historyIndexStep,  // Stand 9 (4.9.0): Verlauf-Index deckt parent_id und art ab
 }
 
 // userTables: Tabellen einer daten.db, alle mit Spalte user_id (= Besitzer der Datei).
-var userTables = []string{"jobs", "plannings", "lists", "list_items", "list_groups", "memory", "rings", "ring_recordings",
+var userTables = append(append([]string{}, splitTables...), "shipments", "mails", "appointments")
+
+// splitTables: Tabellen bei Stand 2 (splitByUser); bleibt fest, spätere Tabellen haben user_id von Anfang an.
+var splitTables = []string{"jobs", "plannings", "lists", "list_items", "list_groups", "memory", "rings", "ring_recordings",
 	"push_subs", "joplin_deletes", "kv"}
 
 // systemKV: Systemwerte, die bis 2.x in pebble.db lagen und ab 3.0 nur in system.db stehen (oder in user_tokens).
@@ -335,7 +346,7 @@ func splitByUser(tx *sql.Tx, uid int64) error {
 			return err
 		}
 	}
-	for _, t := range userTables {
+	for _, t := range splitTables {
 		if _, err := tx.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN user_id INTEGER NOT NULL DEFAULT %d`, t, uid)); err != nil {
 			return fmt.Errorf("%s: %w", t, err)
 		}
@@ -645,7 +656,13 @@ func (s *Store) Close() error { return s.DB.Close() }
 const jobCols = `id, delivery_id, source, trigger, mode, is_test, recorded_at, received_at, audio_path, audio_mime,
  audio_deleted_at, pebble_text, transcript, transcript_source, title, state, failed, attempts, next_try_at, error,
  planning_id, round_no, assign_how, force_planning, result, cost_usd, limit_hit, joplin_id, joplin_pushed_at, updated_at,
- cost_transcribe_usd, cost_aux_usd, empty, failed_at, read_at, nr, termin_at, termin_ganztag, erinnerung_at, erinnert_at, erledigt_at, deleted_at`
+ cost_transcribe_usd, cost_aux_usd, empty, failed_at, read_at, nr, ` + apptCols + `, erledigt_at, deleted_at, art`
+
+// jobInsCols: Spalten der Tabelle jobs (ohne die Termin-Felder, die in appointments stehen).
+const jobInsCols = `id, delivery_id, source, trigger, mode, is_test, recorded_at, received_at, audio_path, audio_mime,
+ audio_deleted_at, pebble_text, transcript, transcript_source, title, state, failed, attempts, next_try_at, error,
+ planning_id, round_no, assign_how, force_planning, result, cost_usd, limit_hit, joplin_id, joplin_pushed_at, updated_at,
+ cost_transcribe_usd, cost_aux_usd, empty, failed_at, read_at, nr, erledigt_at, deleted_at`
 
 type scanner interface{ Scan(...any) error }
 
@@ -656,7 +673,7 @@ func scanJob(r scanner) (*Job, error) {
 		&j.AudioPath, &j.AudioMime, &j.AudioDeletedAt, &j.PebbleText, &j.Transcript, &j.TranscriptSource, &j.Title,
 		&j.State, &j.Failed, &j.Attempts, &j.NextTryAt, &j.Error, &j.PlanningID, &j.RoundNo, &j.AssignHow,
 		&j.ForcePlanning, &j.Result, &cost, &j.LimitHit, &j.JoplinID, &j.JoplinPushedAt, &j.UpdatedAt, &costT, &costA, &j.Empty, &j.FailedAt, &j.ReadAt, &j.Nr,
-		&j.TerminAt, &j.TerminAllDay, &j.RemindAt, &j.RemindedAt, &j.DoneAt, &j.DeletedAt)
+		&j.TerminAt, &j.TerminAllDay, &j.RemindAt, &j.RemindedAt, &j.DoneAt, &j.DeletedAt, &j.Art)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -690,12 +707,12 @@ func (s *Store) InsertJob(j *Job) (created bool, err error) {
 			return false, err
 		}
 	}
-	res, err := tx.Exec(`INSERT OR IGNORE INTO jobs (`+jobCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	res, err := tx.Exec(`INSERT OR IGNORE INTO jobs (`+jobInsCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		j.ID, j.DeliveryID, j.Source, j.Trigger, j.Mode, j.IsTest, j.RecordedAt, j.ReceivedAt, j.AudioPath, j.AudioMime,
 		j.AudioDeletedAt, j.PebbleText, j.Transcript, j.TranscriptSource, j.Title, j.State, j.Failed, j.Attempts,
 		j.NextTryAt, j.Error, j.PlanningID, j.RoundNo, j.AssignHow, j.ForcePlanning, j.Result, j.CostUSD, j.LimitHit,
 		j.JoplinID, j.JoplinPushedAt, j.UpdatedAt, j.CostTranscribe, j.CostAux, j.Empty, j.FailedAt, j.ReadAt, j.Nr,
-		j.TerminAt, j.TerminAllDay, j.RemindAt, j.RemindedAt, j.DoneAt, j.DeletedAt)
+		j.DoneAt, j.DeletedAt)
 	if err != nil {
 		return false, err
 	}
@@ -703,6 +720,21 @@ func (s *Store) InsertJob(j *Job) (created bool, err error) {
 		// Zustellung schon bekannt: die Nummer wird nicht verbraucht.
 		j.Nr = 0
 		return false, nil
+	}
+	if j.TerminAt > 0 {
+		f := j.FlagsChanged
+		j.FlagsChanged = true
+		err = saveAppointment(tx, j)
+		j.FlagsChanged = f
+		if err != nil {
+			return false, err
+		}
+	}
+	// Vorgabe der Spalte ist notiz; nur Planung und Termin weichen beim Anlegen ab.
+	if j.Mode == "planung" || j.TerminAt > 0 {
+		if err := syncArt(tx, j.ID); err != nil {
+			return false, err
+		}
 	}
 	return true, tx.Commit()
 }
@@ -795,13 +827,16 @@ func historyQuery(kind string, tags []string, since int64, mode string, before i
 		}
 	}
 	tagWhere := strings.Repeat(` AND tags LIKE ?`, len(likes))
-	q := `SELECT 'job' AS kind, id, received_at AS at FROM jobs WHERE deleted_at = 0 AND planning_id = ''` + tagWhere
+	// Angehängte Notizen (Folgemails einer Sendung) stehen nur in ihrer Notiz.
+	q := `SELECT 'job' AS kind, id, received_at AS at FROM jobs WHERE deleted_at = 0 AND planning_id = '' AND parent_id = ''` + tagWhere
 	args = append(args, likes...)
 	switch kind {
 	case "diktat":
-		q += ` AND mode = 'diktat' AND termin_at = 0`
+		q += ` AND art = 'notiz'`
+	case "sendung":
+		q += ` AND art = 'sendung'`
 	case "termin":
-		q += ` AND mode = 'diktat' AND termin_at > 0`
+		q += ` AND art = 'termin'`
 	case "planung":
 		q += ` AND mode = 'planung'`
 	}
@@ -819,7 +854,7 @@ func historyQuery(kind string, tags []string, since int64, mode string, before i
 		q = `SELECT * FROM (` + q + ` AND received_at < ? ORDER BY received_at DESC LIMIT ?)`
 		args = append(args, before, limit)
 	}
-	if kind != "diktat" && kind != "termin" {
+	if kind != "diktat" && kind != "termin" && kind != "sendung" {
 		q += ` UNION ALL SELECT 'planung', planning_id, MAX(received_at) FROM jobs WHERE deleted_at = 0 AND planning_id != ''
 			AND planning_id IN (SELECT id FROM plannings WHERE deleted_at = 0)`
 		switch mode {
@@ -870,6 +905,63 @@ func (s *Store) HistoryRefs(kind string, tags []string, before int64, limit int,
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// HistoryNeighbors liefert im ungefilterten Verlauf den älteren und den neueren Nachbarn von kind/id (kind "job" oder
+// "planung"); nil, wo es keinen gibt oder der Eintrag nicht im Verlauf steht.
+func (s *Store) HistoryNeighbors(kind, id string) (older, newer *HistRef, err error) {
+	// Stelle des Eintrags im Verlauf; steht er nicht darin (gelöscht, Runde, Folgemail), hat er keine Nachbarn.
+	var at sql.NullInt64
+	if kind == "planung" {
+		err = s.DB.QueryRow(`SELECT MAX(received_at) FROM jobs WHERE deleted_at = 0 AND planning_id = ?
+			AND planning_id IN (SELECT id FROM plannings WHERE deleted_at = 0)`, id).Scan(&at)
+	} else {
+		err = s.DB.QueryRow(`SELECT received_at FROM jobs WHERE id = ? AND deleted_at = 0 AND planning_id = '' AND parent_id = ''`, id).Scan(&at)
+	}
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !at.Valid {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	c := HistRef{kind, id, at.Int64}
+	// Reihenfolge wie im Verlauf: Zeit, bei Gleichstand Art und Id.
+	less := func(x, y HistRef) bool {
+		if x.At != y.At {
+			return x.At < y.At
+		}
+		if x.Kind != y.Kind {
+			return x.Kind < y.Kind
+		}
+		return x.ID < y.ID
+	}
+	pick := func(q string, args []any, before bool) (*HistRef, error) {
+		rows, err := s.DB.Query(q, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var best *HistRef
+		for rows.Next() {
+			var r HistRef
+			if err := rows.Scan(&r.Kind, &r.ID, &r.At); err != nil {
+				return nil, err
+			}
+			if before && less(r, c) && (best == nil || less(*best, r)) || !before && less(c, r) && (best == nil || less(r, *best)) {
+				best = &r
+			}
+		}
+		return best, rows.Err()
+	}
+	// Älter: über den Index die jüngsten Einträge bis zur eigenen Zeit (Gleichstand inklusive).
+	q, args := historyQuery("", nil, 0, "", c.At+1, 20)
+	if older, err = pick(`SELECT kind, id, at FROM (`+q+`) ORDER BY at DESC LIMIT 20`, args, true); err != nil {
+		return nil, nil, err
+	}
+	// Neuer: alles ab der eigenen Zeit, die ältesten zuerst.
+	q, args = historyQuery("", nil, c.At, "", 0, 0)
+	newer, err = pick(`SELECT kind, id, at FROM (`+q+`) ORDER BY at, kind, id LIMIT 20`, args, false)
+	return older, newer, err
 }
 
 // HistoryCount zählt die Einträge des Verlaufs unter denselben Filtern wie HistoryRefs.
@@ -1016,13 +1108,15 @@ func (s *Store) NextWake() (int64, error) {
 	var t sql.NullInt64
 	err := s.DB.QueryRow(`SELECT MIN(t) FROM (
 		SELECT MIN(next_try_at) AS t FROM jobs WHERE deleted_at = 0 AND state != ? AND failed = 0 AND `+importHold+`
-		UNION ALL SELECT MIN(erinnerung_at) FROM jobs WHERE deleted_at = 0 AND erinnerung_at > 0 AND erinnert_at = 0 AND erledigt_at = 0)`, StateDone, StateDone).Scan(&t)
+		UNION ALL SELECT MIN(a.remind_at) FROM appointments a JOIN jobs j ON j.id = a.job_id
+			WHERE j.deleted_at = 0 AND a.remind_at > 0 AND a.reminded_at = 0 AND j.erledigt_at = 0)`, StateDone, StateDone).Scan(&t)
 	return t.Int64, err
 }
 
 // terminWhere: Notizen mit Termin.
 // Unabhängig vom Verarbeitungsstand: eine Neuauswertung lässt den Termin bis zu ihrem Ergebnis stehen.
-const terminWhere = `deleted_at = 0 AND mode = 'diktat' AND planning_id = '' AND termin_at > 0`
+// Die „+“ halten den Planer davon ab, über den Verlauf-Index alle Notizen zu lesen: er geht von den Terminen aus.
+const terminWhere = `+deleted_at = 0 AND +mode = 'diktat' AND +planning_id = '' AND id IN ` + apptJobs
 
 // Appointments liefert die Termine, der früheste zuerst. Ohne withDone nur die noch nicht bestätigten
 // (kommende und verpasste); mit withDone auch die bestätigten.
@@ -1047,12 +1141,16 @@ func (s *Store) AllPlannings() ([]*Planning, error) {
 // DueReminders liefert Termine, deren Erinnerung fällig und noch nicht gesendet ist.
 func (s *Store) DueReminders(now int64) ([]*Job, error) {
 	return s.queryJobs(`SELECT `+jobCols+` FROM jobs WHERE `+terminWhere+`
-		AND erinnerung_at > 0 AND erinnerung_at <= ? AND erinnert_at = 0 AND erledigt_at = 0 ORDER BY erinnerung_at`, now)
+		AND erledigt_at = 0 AND id IN (SELECT job_id FROM appointments WHERE remind_at > 0 AND remind_at <= ? AND reminded_at = 0)
+		ORDER BY erinnerung_at`, now)
 }
 
 // MarkReminded merkt die gesendete Erinnerung.
 func (s *Store) MarkReminded(id string) error {
-	_, err := s.DB.Exec(`UPDATE jobs SET erinnert_at = ?, updated_at = ? WHERE id = ?`, Now(), Now(), id)
+	if _, err := s.DB.Exec(`UPDATE appointments SET reminded_at = ? WHERE job_id = ?`, Now(), id); err != nil {
+		return err
+	}
+	_, err := s.DB.Exec(`UPDATE jobs SET updated_at = ? WHERE id = ?`, Now(), id)
 	return err
 }
 
@@ -1078,13 +1176,17 @@ func (s *Store) SaveJob(j *Job) error {
 	j.UpdatedAt = Now()
 	_, err := s.DB.Exec(`UPDATE jobs SET mode=?, audio_path=?, audio_deleted_at=?, transcript=?, transcript_source=?, title=?,
 		state=?, failed=?, attempts=?, next_try_at=?, error=?, planning_id=?, round_no=?, assign_how=?, force_planning=?,
-		result=?, cost_usd=?, limit_hit=?, joplin_id=?, joplin_pushed_at=?, updated_at=?, cost_transcribe_usd=?, cost_aux_usd=?, empty=?, failed_at=?,
-		termin_at=?, termin_ganztag=?, erinnerung_at=?,
-		erinnert_at = CASE WHEN ? THEN ? ELSE erinnert_at END WHERE id=?`,
+		result=?, cost_usd=?, limit_hit=?, joplin_id=?, joplin_pushed_at=?, updated_at=?, cost_transcribe_usd=?, cost_aux_usd=?, empty=?, failed_at=?
+		WHERE id=?`,
 		j.Mode, j.AudioPath, j.AudioDeletedAt, j.Transcript, j.TranscriptSource, j.Title, j.State, j.Failed, j.Attempts,
 		j.NextTryAt, j.Error, j.PlanningID, j.RoundNo, j.AssignHow, j.ForcePlanning, j.Result, j.CostUSD, j.LimitHit,
-		j.JoplinID, j.JoplinPushedAt, j.UpdatedAt, j.CostTranscribe, j.CostAux, j.Empty, j.FailedAt,
-		j.TerminAt, j.TerminAllDay, j.RemindAt, j.FlagsChanged, j.RemindedAt, j.ID)
+		j.JoplinID, j.JoplinPushedAt, j.UpdatedAt, j.CostTranscribe, j.CostAux, j.Empty, j.FailedAt, j.ID)
+	if err == nil {
+		err = saveAppointment(s.DB, j)
+	}
+	if err == nil {
+		err = syncArt(s.DB, j.ID)
+	}
 	if err == nil {
 		j.FlagsChanged = false
 	}
@@ -1145,6 +1247,9 @@ func (s *Store) RingJobs() ([]*Job, error) {
 
 func (s *Store) DeleteJob(id string) error {
 	_, err := s.DB.Exec(`DELETE FROM jobs WHERE id = ?`, id)
+	if err == nil {
+		_, err = s.DB.Exec(`DELETE FROM appointments WHERE job_id = ?`, id)
+	}
 	return err
 }
 
@@ -1159,7 +1264,7 @@ type Counts struct {
 func (s *Store) Counts() (c Counts, err error) {
 	err = s.DB.QueryRow(`SELECT COUNT(*), COALESCE(SUM(state != ? AND failed = 0),0), COALESCE(SUM(failed),0),
 		COALESCE(SUM(audio_path != ''),0), COALESCE(SUM(audio_path = '' AND source = 'web'),0), COALESCE(SUM(audio_path = '' AND source != 'web' AND is_test = 0),0),
-		COALESCE(SUM(mode = 'diktat'),0), COALESCE(SUM(mode = 'planung'),0), COALESCE(SUM(mode = 'diktat' AND termin_at > 0),0),
+		COALESCE(SUM(mode = 'diktat'),0), COALESCE(SUM(mode = 'planung'),0), COALESCE(SUM(art = 'termin'),0),
 		(SELECT COUNT(*) FROM plannings WHERE deleted_at = 0)
 		FROM jobs WHERE deleted_at = 0`, StateDone).
 		Scan(&c.Total, &c.Open, &c.Failed, &c.Audio, &c.Web, &c.TextOnly, &c.Notes, &c.Rounds, &c.Appointments, &c.Plannings)
@@ -1180,7 +1285,7 @@ type RingIntake struct {
 
 func (s *Store) RingIntake() (c RingIntake, err error) {
 	rows, err := s.DB.Query(`SELECT r.mode, r.empty, r.deleted_at, r.seconds, j.id IS NOT NULL, COALESCE(j.state, ''), COALESCE(j.failed, 0),
-		COALESCE(j.audio_path, ''), COALESCE(j.termin_at, 0), COALESCE(j.planning_id, '')
+		COALESCE(j.audio_path, ''), COALESCE((SELECT starts_at FROM appointments WHERE job_id = j.id), 0), COALESCE(j.planning_id, '')
 		FROM ring_recordings r LEFT JOIN jobs j ON j.id = r.job_id`)
 	if err != nil {
 		return c, err
@@ -1921,6 +2026,7 @@ type ListItem struct {
 	ListID     string
 	JobID      string // Notiz, aus der der Punkt stammt
 	PlanningID string // oder Planung, die als Punkt einsortiert wurde
+	ShipmentID string // oder Sendung: ein Punkt je Artikel (Gruppe Bestellungen)
 	Text       string
 	DoneAt     int64 // 0 = offen
 	CreatedAt  int64
@@ -2001,13 +2107,13 @@ func (s *Store) DeleteList(id string) error {
 	return err
 }
 
-const itemCols = `id, list_id, job_id, text, done_at, created_at, planning_id`
+const itemCols = `id, list_id, job_id, text, done_at, created_at, planning_id, shipment_id`
 
 func (s *Store) queryItems(where string, args ...any) ([]*ListItem, error) {
 	// Die Nummer kommt von der Notiz bzw. Planung des Punkts; where spricht die Punkte als i an.
 	// Punkte im Papierkorb bleiben außen vor.
 	where = "WHERE i.deleted_at = 0 AND " + strings.TrimPrefix(where, "WHERE ")
-	rows, err := s.DB.Query(`SELECT i.id, i.list_id, i.job_id, i.text, i.done_at, i.created_at, i.planning_id,
+	rows, err := s.DB.Query(`SELECT i.id, i.list_id, i.job_id, i.text, i.done_at, i.created_at, i.planning_id, i.shipment_id,
 		COALESCE(j.nr, p.nr, 0) FROM list_items i
 		LEFT JOIN jobs j ON i.job_id != '' AND j.id = i.job_id
 		LEFT JOIN plannings p ON i.planning_id != '' AND p.id = i.planning_id `+where, args...)
@@ -2018,7 +2124,7 @@ func (s *Store) queryItems(where string, args ...any) ([]*ListItem, error) {
 	var out []*ListItem
 	for rows.Next() {
 		var it ListItem
-		if err := rows.Scan(&it.ID, &it.ListID, &it.JobID, &it.Text, &it.DoneAt, &it.CreatedAt, &it.PlanningID, &it.Nr); err != nil {
+		if err := rows.Scan(&it.ID, &it.ListID, &it.JobID, &it.Text, &it.DoneAt, &it.CreatedAt, &it.PlanningID, &it.ShipmentID, &it.Nr); err != nil {
 			return nil, err
 		}
 		out = append(out, &it)
@@ -2044,6 +2150,10 @@ func (s *Store) ItemsByJob(jobID string) ([]*ListItem, error) {
 	return s.queryItems(`WHERE i.job_id = ? ORDER BY i.created_at`, jobID)
 }
 
+func (s *Store) ItemsByShipment(shipmentID string) ([]*ListItem, error) {
+	return s.queryItems(`WHERE i.shipment_id = ? ORDER BY i.created_at, i.rowid`, shipmentID)
+}
+
 func (s *Store) ItemsByPlanning(planningID string) ([]*ListItem, error) {
 	return s.queryItems(`WHERE i.planning_id = ? ORDER BY i.created_at`, planningID)
 }
@@ -2061,13 +2171,19 @@ func (s *Store) ListItem(id string) (*ListItem, error) {
 
 func (s *Store) AddListItem(it *ListItem) error {
 	it.ID, it.CreatedAt = NewID(), Now()
-	_, err := s.DB.Exec(`INSERT INTO list_items (`+itemCols+`) VALUES (?,?,?,?,?,?,?)`,
-		it.ID, it.ListID, it.JobID, it.Text, it.DoneAt, it.CreatedAt, it.PlanningID)
+	_, err := s.DB.Exec(`INSERT INTO list_items (`+itemCols+`) VALUES (?,?,?,?,?,?,?,?)`,
+		it.ID, it.ListID, it.JobID, it.Text, it.DoneAt, it.CreatedAt, it.PlanningID, it.ShipmentID)
 	return err
 }
 
 func (s *Store) SaveListItem(it *ListItem) error {
 	_, err := s.DB.Exec(`UPDATE list_items SET list_id = ?, done_at = ? WHERE id = ?`, it.ListID, it.DoneAt, it.ID)
+	return err
+}
+
+// SetListItemJob ordnet einen Punkt seiner Notiz zu.
+func (s *Store) SetListItemJob(id, jobID string) error {
+	_, err := s.DB.Exec(`UPDATE list_items SET job_id = ? WHERE id = ?`, jobID, id)
 	return err
 }
 
@@ -2257,7 +2373,7 @@ func (s *Store) AudioRefs() (paths, ids map[string]bool, err error) {
 
 // AudioJobs: Aufträge mit vorhandener Aufnahme (Id, Modus, Pfad) – zum Einsortieren in die Unterordner.
 func (s *Store) AudioJobs() ([]*Job, error) {
-	rows, err := s.DB.Query(`SELECT id, mode, audio_path FROM jobs WHERE audio_path != '' AND audio_deleted_at = 0`)
+	rows, err := s.DB.Query(`SELECT id, mode, audio_path, source, recorded_at, received_at FROM jobs WHERE audio_path != '' AND audio_deleted_at = 0`)
 	if err != nil {
 		return nil, err
 	}
@@ -2265,7 +2381,7 @@ func (s *Store) AudioJobs() ([]*Job, error) {
 	var out []*Job
 	for rows.Next() {
 		j := &Job{}
-		if err := rows.Scan(&j.ID, &j.Mode, &j.AudioPath); err != nil {
+		if err := rows.Scan(&j.ID, &j.Mode, &j.AudioPath, &j.Source, &j.RecordedAt, &j.ReceivedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, j)
@@ -2381,6 +2497,9 @@ func (s *Store) SearchPlannings(before int64, limit int, ascii []string, nr int6
 
 const searchStandKey = "suche_stand"
 
+// searchRebuildAt: ab so vielen geänderten Einträgen baut SearchSync den Index ganz neu auf.
+const searchRebuildAt = 200
+
 // searchJobText / searchPlanText: der durchsuchte Text einer Notiz bzw. einer Planung (mit dem Wortlaut aller Runden).
 const searchJobInsert = `INSERT INTO suche (kind, ref, text, tags) SELECT 'job', id, title || ' ' || transcript || ' ' || CASE WHEN json_valid(result) THEN json_remove(result, '$.tags', '$.neue_tags') ELSE result END, tags
 	FROM jobs WHERE id = ? AND planning_id = '' AND deleted_at = 0 AND mode = 'diktat' AND empty = 0`
@@ -2400,6 +2519,17 @@ func (s *Store) SearchSync() error {
 		return err
 	}
 	defer tx.Rollback()
+	// Viel Geändertes (Import, Umbau): ganz neu aufbauen. Das Löschen je Eintrag liest den ganzen Index (ref ist nicht
+	// indiziert) und wäre bei Tausenden Änderungen quadratisch langsam.
+	if stand > 0 {
+		var changed int
+		if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM jobs WHERE updated_at > ?) + (SELECT COUNT(*) FROM plannings WHERE updated_at > ?)`, stand, stand).Scan(&changed); err != nil {
+			return err
+		}
+		if changed > searchRebuildAt {
+			stand = 0
+		}
+	}
 	if stand == 0 {
 		for _, q := range []string{`DELETE FROM suche`,
 			`INSERT INTO suche (kind, ref, text, tags) SELECT 'job', id, title || ' ' || transcript || ' ' || CASE WHEN json_valid(result) THEN json_remove(result, '$.tags', '$.neue_tags') ELSE result END, tags

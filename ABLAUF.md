@@ -23,15 +23,34 @@ Stände eines Auftrags: `neu` → `transkribiert` → (`zugeordnet`, nur Planung
 
 ## Aufnahme in der Web-App
 
-1. „+“ → Text oder Sprachaufnahme (max. 60 s).
-2. Ausgang im Browser (IndexedDB) → `POST /api/notizen`; ohne Verbindung bleibt der Eintrag vorgemerkt.
-3. Weiter wie Notiz vom Pebble ab Transkription. Web-Aufnahmen zählen nicht zur Ring-Nutzung.
+1. „+“ → Text oder Sprachaufnahme (max. 60 s, mono, Opus 64 kbit/s).
+2. Während der Aufnahme: je Sekunde ein Teil → `POST /api/aufnahmen/{client_id}/teil?n=k` (nur im Server-Speicher, 15 min).
+3. Stopp → „Wird gesendet …“, Fenster schließt; ganze Datei in den Ausgang (IndexedDB) → `POST /api/notizen` mit `strom=<Teile>`.
+4. Server setzt die Teile zusammen; fehlt einer → 409 `strom_unvollstaendig` → App schickt die ganze Datei. Lokal gelöscht erst nach 200.
+5. Ohne Verbindung bleibt der Eintrag vorgemerkt; neuer Versuch bei Verbindung, sonst alle 10 min.
+6. Weiter wie Notiz vom Pebble ab Transkription. Web-Aufnahmen zählen nicht zur Ring-Nutzung. Gleich für KI-Anweisung und Antwort.
+
+## Wischen auf der Detailseite
+
+1. Links = nächste (ältere), rechts = vorige Notiz/Planung.
+2. Reihenfolge der Ausgangsansicht (Verlauf mit Filter, Suche, Liste); ohne sie (Neuladen) `GET /api/verlauf/nachbarn`.
+3. Nach dem Öffnen: Nachbarn (±1) als JSON vorladen (ohne Medien), Vorschau daraus bauen.
+4. Beim Ziehen gleitet die Vorschau mit; am Ende der Reihe bewegt sich nichts.
+5. „Zurück“ führt weiter zur Ausgangsansicht.
 
 ## KI-Anbieter je Bereich
 
 1. Status → KI: Zugänge anlegen (OpenAI-kompatibel, lokal, SearXNG).
 2. Je Bereich (Transkription, Kurztitel, Auswertung, Recherche, Bilder, Entscheidung) eine Reihenfolge mit Modell, Preisen und Monatslimit.
 3. Aufruf: erster Eintrag unter seinem Limit; Fehler oder Limit → nächster. Kosten je Anfrage werden protokolliert.
+
+## Vorlage der Modellwahl (OpenRouter)
+
+1. Eintragsseite → Filter: Schieber je Bewertung (mind. n von 5, nur mit Statistik) und Preis (höchstens n von 3) → „Als Vorlage speichern“.
+2. Wochenlauf (stündlich geprüft, fällig nach 7 Tagen) oder „Jetzt prüfen“: Katalog neu von OpenRouter, Bewertungen von pebble-admin.
+3. Je Eintrag mit Vorlage: bestes passendes Modell (erste Kennzahl, Gleichstand → günstiger, Datenschutz gilt mit); gewähltes fehlt, passt nicht mehr oder ist schlechter → Vorschlag.
+4. Neuer Vorschlag → Push an Admins (Kanal „KI-Modelle“), je Eintrag und Modell einmal.
+5. Eintragsseite: Vorschlag mit „Übernehmen“ (Modell wechseln) oder „Verwerfen“ (bleibt aus bis zu einem anderen Vorschlag); nie selbsttätiger Wechsel.
 
 ## Entscheidungsmodell (Bereich Entscheidung)
 
@@ -59,9 +78,24 @@ Nur mit Eintrag im Bereich Entscheidung (OpenRouter-Decisions-API); Antwort gilt
 
 ## Termine
 
-1. Erkennt die Auswertung einen Zeitpunkt, wird die Notiz zum Termin mit Erinnerung (Web-Push).
+1. Erkennt die Auswertung einen Zeitpunkt, wird die Notiz zum Termin mit Erinnerung (Web-Push); Beginn und Erinnerung stehen in `appointments` (Verweis `job_id` auf die Notiz).
 2. Verlauf zeigt verpasste, heutige und kommende Termine; bestätigen per Wischen oder auf der Detailseite.
 3. Kalender-Abo: Status → Kalender-Abo → geheimer iCal-Link.
+
+## Mail-Eingang und Sendungen
+
+1. Worker je Nutzer, alle `MAIL_INTERVAL_MINUTES` (oder „Postfach jetzt lesen“ → `POST /api/mail/abruf`): IMAP-Login, Ordner nur lesend.
+2. Nur UIDs nach der letzten (`kv mail:uid`, neu bei anderer UIDVALIDITY); erster Abruf: letzte `MAIL_SINCE_DAYS` Tage.
+3. Kopf prüfen: `MAIL_SENDERS` gesetzt und Absender nicht darin → überspringen (leer = alle). Message-ID schon in `mails` → überspringen.
+4. Text holen (text/plain, sonst HTML ohne Auszeichnung) → Notiz mit Quelle `mail` + Zeile in `mails`.
+5. Vorstufe 1 „E-Mail lesen“ (günstiges Modell, sonst Kurztitel): Fakten als Text + verdächtige Stellen. Vorstufe 2 Entscheidungsmodell: gefährlich? Bestellung oder Notiz? Gefährlich (sicher) → angehalten bis „Freigeben“ (Stellen entfernbar, Auswertung dann mit Warnung). Ohne/unsicher → weiter mit Vermerk.
+5a. Auswertung: sicher Notiz → Notiz-Auswertung; sonst Mail-KI liest Pakete (Händler, Bestellnr., Paketdienst, Sendungsnr., Artikel, Status). Keine → gewöhnliche Notiz.
+6. Zuordnung je Paket: gleiche Sendungsnr. → dieselbe Sendung; sonst gleiche Bestellnr. (eine offene → die; Teillieferung/mehrere → KI-Zuordnung, im Zweifel „unklar“ ohne Statuswechsel); sonst neu.
+7. Stand nur übernehmen, wenn nicht älter als der bisherige (auch gegen Stand von Hand). Jede Sendung gehört zu einer Notiz (`shipments.job_id`): die Mail, die sie anlegt (über MCP ohne Mail: neue Notiz). Mails, die nur einen Stand melden, hängen an dieser Notiz (`jobs.parent_id`) und stehen nicht eigens im Verlauf. Erledigt und Papierkorb trägt die Notiz; erledigt setzt nur der Nutzer.
+7a. Listen: je Artikel ein Punkt „Stand: Artikel“ in Gruppe „Bestellungen“, Liste je Shop (`list_items.job_id` + `shipment_id`); Abhaken wie bei jeder Notiz. Anzeige: Verlauf (Alles und Reiter „Sendungen“), Detail = Notiz-Detail.
+8. Push (Kanal Sendungen) bei frischem Stand: zugestellt, abholbereit, Problem, späterer Liefertag.
+9. MCP `sendungen_melden` (Agent liest ein beliebiges Postfach): Zuordnung id > Sendungsnr. > Bestellnr.; unklar → Kandidaten zurück, kein KI-Aufruf. Mit `details`: Text an Wortlaut der Sendungs-Notiz → KI im Hintergrund → Eckdaten (gleichnamige ersetzt) + Links (nur wörtlich im Text; Art verfolgung/bestellung/sonstiges).
+10. Benutzer › E-Mail: Verbindung (IMAP, SMTP für späteren Versand) im Fenster, Prüfen ohne Speichern (`POST /api/mail/pruefen`).
 
 ## Bearbeiten und Löschen
 

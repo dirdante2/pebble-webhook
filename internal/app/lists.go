@@ -20,7 +20,7 @@ import (
 // Dictation ist die Auswertung eines Diktats: Eckdaten und Hinweise, bei Sammelbarem die Punkte für eine Liste.
 type Dictation struct {
 	Titel    string `json:"titel"`
-	Art      string `json:"art"` // notiz | listenpunkt | termin
+	Art      string `json:"art"` // notiz | listenpunkt | termin | sendung (Mail zu Bestellung/Paket)
 	// Entscheidung: Einordnung durch das Entscheidungsmodell vor der Auswertung (nil = keins eingerichtet).
 	Entscheidung *noteDecision `json:"entscheidung,omitempty"`
 	Eckdaten []Fact `json:"eckdaten"`
@@ -53,6 +53,10 @@ type Dictation struct {
 	// ListeVonHand: Id der Liste, in die der Nutzer die Punkte selbst gelegt hat; gilt bei erneuter Auswertung, bis eine
 	// neue Anweisung zur Notiz sie aufhebt.
 	ListeVonHand string `json:"liste_von_hand,omitempty"`
+	// Sendungen: Ids der Sendungen, die diese Mail betraf (nur art sendung).
+	Sendungen []string `json:"sendungen,omitempty"`
+	// Mail: Vorstufen einer Mail-Notiz (Auslesen, Sicherheitsprüfung, Quarantäne); bleibt bei jeder Neuauswertung.
+	Mail *mailCheck `json:"mail,omitempty"`
 }
 
 // DupRef verweist auf den Punkt, den die Liste schon führt: aus Notiz Nr/Eintrag oder Planung.
@@ -203,6 +207,9 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 		return err
 	}
 	input := j.Transcript
+	if j.Source == "mail" {
+		input = mailInput(j)
+	}
 	if len(answered) > 0 {
 		input += "\n\nAntworten des Nutzers auf Rückfragen zu dieser Notiz:"
 		for _, an := range answered {
@@ -226,7 +233,7 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 		input += fmt.Sprintf("\n\nAufgenommen in der Web-App, während offen war: %s. Gehört die Notiz erkennbar dazu, dorthin einsortieren.", k)
 	}
 	// Ring-Aufnahmen und schon abgeteilte Notizen werden nie (weiter) aufgeteilt.
-	noSplit := a.fromRing(j) || isSplitPart(j)
+	noSplit := a.fromRing(j) || isSplitPart(j) || j.Source == "mail"
 	if noSplit {
 		input += "\n\nNicht aufteilen: mehrere Dinge bleiben Punkte dieser einen Notiz, keine Rückfrage zum Aufteilen."
 	}
@@ -277,6 +284,9 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 	}
 	d := full.Dictation
 	d.ArtKI = d.Art
+	if prev != nil {
+		d.Mail = prev.Mail
+	}
 	// Punkte einer früheren Auswertung fallen erst jetzt weg, wo die neue vorliegt (scheitert sie, bleiben sie stehen).
 	// Was der Nutzer an ihnen getan hat, gilt weiter: Liste von Hand und Haken gleicher Punkte.
 	prevHand, prevDone, err := a.dropEvalItems(j, prev)
@@ -547,9 +557,12 @@ func (a *App) handleJobInstruction(w http.ResponseWriter, r *http.Request) {
 			dedupeKey = key
 		}
 		in.Text = r.FormValue("text")
-		if f, hdr, err := r.FormFile("audio"); err == nil {
-			text, err := a.transcribeUpload(r.Context(), j, f, hdr.Header.Get("Content-Type"))
-			f.Close()
+		audio, mimeType, ok := a.webAudio(w, r)
+		if !ok {
+			return
+		}
+		if audio != nil {
+			text, err := a.transcribeUpload(r.Context(), j, audio, mimeType)
 			if err != nil {
 				logf("Anweisung %s: Transkription: %v", j.ID, err)
 				writeErr(w, http.StatusBadGateway, "transkription", "Die Aufnahme ließ sich nicht verstehen")

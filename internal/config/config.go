@@ -66,6 +66,22 @@ type Config struct {
 	JoplinPassword string
 	JoplinRoot     string
 
+	// Mail-Eingang (je Nutzer): IMAP-Postfach, erlaubte Absender, Takt. MailHost leer = aus.
+	MailHost         string
+	MailPort         int
+	MailUser         string
+	MailPassword     string
+	MailFolder       string
+	MailSenders      []string // klein geschrieben: Adressen oder Domains
+	MailIntervalMins int      // 0 = nur von Hand
+	MailSinceDays    int
+	// Versand über dasselbe Konto (Funktion folgt): SMTP; leerer Benutzer/Passwort = die des IMAP-Zugangs.
+	SMTPHost     string
+	SMTPPort     int
+	SMTPUser     string
+	SMTPPassword string
+	MailFrom     string
+
 	VAPIDSubject   string
 	UpdateRepo     string // GitHub owner/repo für die Update-Prüfung; leer = aus
 	UpdateChannel  string // stable | beta | nightly
@@ -271,6 +287,20 @@ func FromValues(boot Bootstrap, lookup func(string) string) (*Config, error) {
 		JoplinPassword: str("JOPLIN_PASSWORD", ""),
 		JoplinRoot:     str("JOPLIN_NOTEBOOK", "Sprachnotizen"),
 
+		MailHost:         str("MAIL_IMAP_HOST", ""),
+		MailPort:         num("MAIL_IMAP_PORT", 993),
+		MailUser:         str("MAIL_USER", ""),
+		MailPassword:     str("MAIL_PASSWORD", ""),
+		MailFolder:       str("MAIL_FOLDER", "INBOX"),
+		MailSenders:      splitSenders(str("MAIL_SENDERS", "")),
+		MailIntervalMins: num("MAIL_INTERVAL_MINUTES", 10),
+		MailSinceDays:    num("MAIL_SINCE_DAYS", 30),
+		SMTPHost:         str("MAIL_SMTP_HOST", ""),
+		SMTPPort:         num("MAIL_SMTP_PORT", 587),
+		SMTPUser:         firstSet(str("MAIL_SMTP_USER", ""), str("MAIL_USER", "")),
+		SMTPPassword:     firstSet(str("MAIL_SMTP_PASSWORD", ""), str("MAIL_PASSWORD", "")),
+		MailFrom:         firstSet(str("MAIL_FROM", ""), str("MAIL_SMTP_USER", ""), str("MAIL_USER", "")),
+
 		VAPIDSubject:   str("VAPID_SUBJECT", ""),
 		UpdateRepo:     str("UPDATE_REPO", "dirdante2/pebble-webhook"),
 		UpdateChannel:  str("UPDATE_CHANNEL", "stable"),
@@ -392,4 +422,24 @@ var (
 func (c *Config) Host() string {
 	u, _ := url.Parse(c.PublicURL)
 	return u.Hostname()
+}
+
+// splitSenders: Komma-Liste erlaubter Absender, klein geschrieben, ohne „@“ vor einer Domain und ohne Leere.
+func splitSenders(v string) []string {
+	var out []string
+	for _, p := range strings.Split(v, ",") {
+		if p = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(p)), "@"); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func firstSet(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
 }

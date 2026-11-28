@@ -28,7 +28,7 @@ func (a *App) menuCounts(r *http.Request) (map[string]any, error) {
 		return nil, err
 	}
 	counts["termin"] = len(upcoming)
-	for name, k := range map[string]string{"alles": "", "diktat": "diktat", "planung": "planung"} {
+	for name, k := range map[string]string{"alles": "", "diktat": "diktat", "planung": "planung", "sendung": "sendung"} {
 		n, err := a.DB.HistoryOpenCount(k, tags, 0)
 		if err != nil {
 			return nil, err

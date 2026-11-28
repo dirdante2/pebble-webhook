@@ -122,6 +122,28 @@ type systemKeyInfo struct {
 	UID   int64  `json:"uid,omitempty"`
 	Wrap  string `json:"wrap"`
 	KeyID string `json:"key_id"`
+	Seit  int64  `json:"seit,omitempty"` // eigener Code: erzeugt am (ms)
+}
+
+// systemCodeSince: seit wann der Code gilt, der den Systemschlüssel öffnet – gebunden der Code des Admins, sonst der
+// eigene; ältere eigene Codes ohne Datum tragen das Anlagedatum des ersten Admins.
+func systemCodeSince(db *store.System, info systemKeyInfo) int64 {
+	if info.Art == "nutzer" {
+		if u, err := db.User(info.UID); err == nil {
+			return db.CodeSince(u)
+		}
+		return 0
+	}
+	if info.Seit > 0 {
+		return info.Seit
+	}
+	users, _ := db.Users()
+	for _, u := range users {
+		if u.Admin() {
+			return u.CreatedAt
+		}
+	}
+	return 0
 }
 
 func (s *System) systemKeyInfo() (systemKeyInfo, bool) {
@@ -200,7 +222,7 @@ func (s *System) applySystemKeyChoice() {
 		logf("Systemschlüssel: Code nicht gespeichert: %v", err)
 		return
 	}
-	if err := s.saveSystemKeyInfo(systemKeyInfo{Art: "code", Wrap: wrap, KeyID: schluessel.SystemKeyID(key)}); err != nil {
+	if err := s.saveSystemKeyInfo(systemKeyInfo{Art: "code", Wrap: wrap, KeyID: schluessel.SystemKeyID(key), Seit: store.Now()}); err != nil {
 		owner.DB.Set(systemCodePendingKey, "")
 		return
 	}
@@ -277,7 +299,7 @@ func (s *System) recoverSystemKeyWith(uid int64, dek schluessel.DEK) {
 
 func (s *System) handleSystemKey(w http.ResponseWriter, r *http.Request) {
 	info, ok := s.systemKeyInfo()
-	out := map[string]any{"art": info.Art, "fehlt": s.systemKeyMissing(), "eingerichtet": ok, "ich": sessionUID(r)}
+	out := map[string]any{"art": info.Art, "fehlt": s.systemKeyMissing(), "eingerichtet": ok, "ich": sessionUID(r), "code_seit": systemCodeSince(s.DB, info)}
 	if info.Art == "nutzer" {
 		out["uid"] = info.UID
 		if u, err := s.DB.User(info.UID); err == nil {
@@ -301,7 +323,7 @@ func (s *System) handleSystemKeyCode(w http.ResponseWriter, r *http.Request) {
 	}
 	wrap, err := schluessel.WrapSystemCode(code, key)
 	if err == nil {
-		err = s.saveSystemKeyInfo(systemKeyInfo{Art: "code", Wrap: wrap, KeyID: schluessel.SystemKeyID(key)})
+		err = s.saveSystemKeyInfo(systemKeyInfo{Art: "code", Wrap: wrap, KeyID: schluessel.SystemKeyID(key), Seit: store.Now()})
 	}
 	if err != nil {
 		writeErr(w, 500, "speicher", "Code nicht gespeichert")

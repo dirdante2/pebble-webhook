@@ -103,6 +103,9 @@ const styleRules = `Stil: Eckdaten zuerst. Nur Stichpunkte oder Sätze bis 12 W�
 type Source struct {
 	Titel string `json:"titel"`
 	URL   string `json:"url"`
+	// Nur bei Sendungen (Details über MCP): Art des Links (verfolgung | bestellung | sonstiges) und Kennung der Sendung.
+	Art     string `json:"art,omitempty"`
+	Sendung string `json:"sendung,omitempty"`
 }
 
 func parsePlan(s string) *Plan {

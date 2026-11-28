@@ -28,7 +28,7 @@ type ceremony struct {
 	name    string
 	uid     int64 // Gerät für diesen Nutzer (0 = neuer Nutzer aus einer Einladung)
 	invite  *store.Enroll
-	newWID  string // WebAuthn-Id des eingeladenen Nutzers (erst nach dem Passkey angelegt)
+	newWID  string          // WebAuthn-Id des eingeladenen Nutzers (erst nach dem Passkey angelegt)
 	dek     *schluessel.DEK // Schlüssel aus dem Wiederherstellungscode (Gerät eines Nutzers, dessen Schlüsseldatei fehlt)
 	expires time.Time
 }
@@ -287,6 +287,7 @@ func (s *System) handleSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out["angemeldet"], out["id"], out["name"], out["rolle"] = true, u.ID, u.Name, u.Role
+	out["code_seit"] = s.DB.CodeSince(u)
 	if a, reason := s.app(u.ID); a == nil {
 		out["gesperrt"] = reason
 	} else if code, _ := a.DB.Get(recoveryPendingKey); code != "" {
@@ -313,6 +314,9 @@ func (s *System) handleEnrollKind(w http.ResponseWriter, r *http.Request) {
 	if e.Purpose == store.EnrollDevice {
 		if a, _ := s.app(e.UserID); a == nil {
 			out["code_noetig"] = true // Schlüsseldatei fehlt (neuer Server): Wiederherstellungscode mit eingeben
+			if u, err := s.DB.User(e.UserID); err == nil {
+				out["code_seit"] = s.DB.CodeSince(u)
+			}
 		}
 	}
 	writeJSON(w, 200, out)
@@ -322,7 +326,7 @@ func (s *System) handleEnrollStart(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Token  string `json:"token"`
 		Name   string `json:"name"`
-		Nutzer string `json:"nutzer"` // Einladung: Name des neuen Nutzers (gibt er selbst ein)
+		Nutzer string `json:"nutzer"`                 // Einladung: Name des neuen Nutzers (gibt er selbst ein)
 		Code   string `json:"wiederherstellungscode"` // Gerät, Schlüsseldatei fehlt
 	}
 	e, ok := (*store.Enroll)(nil), false

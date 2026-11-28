@@ -1,10 +1,12 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +24,35 @@ var mcpToolsNotes = []map[string]any{
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"tage":       map[string]any{"type": "integer", "description": "Nur Termine der nächsten N Tage (Vorgabe: alle kommenden)"},
 			"vergangene": map[string]any{"type": "integer", "description": "Zusätzlich vergangene Termine der letzten N Tage, auch bestätigte"},
+		}},
+	},
+	{
+		"name":        "sendungen",
+		"description": "Bestellungen und Pakete aus dem Mail-Eingang mit letztem Stand (bestellt, versendet, in Zustellung, abholbereit, zugestellt, Problem), Paketdienst und Sendungsnummer. Vorgabe: nur offene. Für Fragen wie „Wo ist mein Paket?“, „Was ist unterwegs?“.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"erledigte": map[string]any{"type": "boolean", "description": "Auch die zuletzt erledigten (höchstens 20)"},
+		}},
+	},
+	{
+		"name":        "sendungen_melden",
+		"description": "Bestellungen und Pakete anlegen oder ihren Stand aktualisieren – z. B. nachdem du ein Postfach gelesen hast (Bestell-, Versand-, Zustell-, Abhol- oder Verspätungsmail). Je Paket ein Eintrag. Zuordnung: id (aus sendungen) > Sendungsnummer > Bestellnummer; sonst neue Sendung. Ein älterer Stand überschreibt keinen neueren. Erledigt setzt nur der Nutzer. Ist die Zuordnung nicht eindeutig, nennt die Antwort die Kandidaten: dann mit id oder neu=true erneut melden. Zugestellt, abholbereit, Problem und spätere Zustellung erzeugen eine Push-Benachrichtigung. Preise je Artikel in artikel[].preis, alle übrigen Angaben und Links in details mitgeben.",
+		"inputSchema": map[string]any{"type": "object", "required": []string{"pakete"}, "properties": map[string]any{
+			"pakete": map[string]any{"type": "array", "description": "Höchstens 50 Pakete", "items": map[string]any{"type": "object", "required": []string{"status"}, "properties": map[string]any{
+				"id":             map[string]any{"type": "string", "description": "Kennung einer bestehenden Sendung (aus sendungen), wenn bekannt"},
+				"neu":            map[string]any{"type": "boolean", "description": "true = sicher ein weiteres Paket (Teillieferung), nicht zuordnen"},
+				"haendler":       map[string]any{"type": "string", "description": "Shop, z. B. Amazon"},
+				"bestellnummer":  map[string]any{"type": "string"},
+				"paketdienst":    map[string]any{"type": "string", "description": "DHL, Deutsche Post, Hermes, DPD, GLS, UPS, FedEx, Amazon …"},
+				"sendungsnummer": map[string]any{"type": "string"},
+				"artikel": map[string]any{"type": "array", "items": map[string]any{"type": "object", "required": []string{"name"}, "properties": map[string]any{
+					"name": map[string]any{"type": "string"}, "menge": map[string]any{"type": "integer"},
+					"preis": map[string]any{"type": "number", "description": "Einzelpreis in Euro, z. B. 12.99"}}}},
+				"status":      map[string]any{"type": "string", "enum": store.ShipStates, "description": "bestellt, versendet, in_zustellung, abholbereit (Filiale/Packstation), zugestellt (abgegeben, auch beim Nachbarn), problem (verspätet, gescheitert, beschädigt, zurück)"},
+				"status_text": map[string]any{"type": "string", "description": "Stand in einem Satz, z. B. „Beim Nachbarn Nr. 5 abgegeben“ oder „Zustellung verschiebt sich auf Montag“; eine Nachricht des Zustellers wörtlich anhängen („Nachricht des Zustellers: …“)"},
+				"status_zeit": map[string]any{"type": "string", "description": "Zeitpunkt des Stands JJJJ-MM-TTTHH:MM (Ortszeit); leer = jetzt"},
+				"erwartet":    map[string]any{"type": "string", "description": "Voraussichtliche Zustellung JJJJ-MM-TT"},
+				"details":     map[string]any{"type": "string", "description": "Alles Weitere aus der Mail als Text, Links als vollständige URL: Sendungsverfolgung, Bestellung im Shop, Summe, Versandkosten, Lieferadresse, Abholort und -frist, Zahlart. Wird Eckdaten und Links der Notiz."},
+			}}},
 		}},
 	},
 	{
@@ -213,4 +244,154 @@ func (a *App) mcpPlanningByNr(plans []*store.Planning, nr int64) (string, bool) 
 		return a.Tf("## #%d Planung: %s [%s]\n\n%s", p.Nr, plan.Titel, p.Status, a.renderPlan(plan, rounds)), true
 	}
 	return "", false
+}
+
+// mcpShipments: offene Sendungen (und auf Wunsch die letzten erledigten) als Text.
+func (a *App) mcpShipments(withDone bool) (string, error) {
+	open, err := a.DB.Shipments(false)
+	if err != nil {
+		return "", a.Errorf("Datenbankfehler")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, a.T("Heute: %s")+"\n\n", mcpWhen(time.Now()))
+	line := func(sh *store.Shipment) {
+		fmt.Fprintf(&b, "- %s [%s] %s: %s", a.mcpNr(sh.JobID), sh.ID, firstNonEmpty(sh.Merchant, sh.Carrier, a.T("Sendung")), shipStatusName(a, sh.Status))
+		if sh.OrderNo != "" {
+			fmt.Fprintf(&b, " (%s %s)", a.T("Bestellung"), sh.OrderNo)
+		}
+		if sh.StatusText != "" {
+			fmt.Fprintf(&b, " – %s", sh.StatusText)
+		}
+		if sh.StatusAt > 0 {
+			fmt.Fprintf(&b, " (%s)", mcpWhen(time.UnixMilli(sh.StatusAt)))
+		}
+		var items []string
+		for _, it := range sh.Items {
+			t := fmt.Sprintf("%d× %s", it.Qty, it.Name)
+			if it.Price > 0 {
+				t += " " + a.Tf("à %s €", strings.Replace(fmt.Sprintf("%.2f", it.Price), ".", ",", 1))
+			}
+			items = append(items, t)
+		}
+		if len(items) > 0 {
+			fmt.Fprintf(&b, "; %s", strings.Join(items, ", "))
+		}
+		if sh.TrackingNo != "" {
+			fmt.Fprintf(&b, "; %s %s", sh.Carrier, sh.TrackingNo)
+		}
+		if u := a.shipmentLink(sh); u != "" {
+			fmt.Fprintf(&b, "; %s", u)
+		}
+		if sh.ExpectedAt > 0 && sh.Status != store.ShipDelivered {
+			fmt.Fprintf(&b, "; "+a.T("erwartet %s"), mcpWhen(time.UnixMilli(sh.ExpectedAt)))
+		}
+		b.WriteString("\n")
+	}
+	if len(open) == 0 {
+		b.WriteString(a.T("Keine offenen Sendungen.") + "\n")
+	} else {
+		b.WriteString(a.T("Offen:") + "\n")
+	}
+	for _, sh := range open {
+		line(sh)
+	}
+	if withDone {
+		done, err := a.DB.Shipments(true)
+		if err != nil {
+			return "", a.Errorf("Datenbankfehler")
+		}
+		if len(done) > 0 {
+			b.WriteString("\n" + a.T("Erledigt:") + "\n")
+		}
+		for i, sh := range done {
+			if i >= 20 {
+				break
+			}
+			line(sh)
+		}
+	}
+	return b.String(), nil
+}
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// mcpReportShipments: sendungen_melden – Pakete anlegen oder aktualisieren; je Paket eine Zeile Ergebnis.
+func (a *App) mcpReportShipments(raw json.RawMessage) (string, error) {
+	var in struct {
+		Pakete []struct {
+			ID  string `json:"id"`
+			Neu bool   `json:"neu"`
+			mailPackage
+		} `json:"pakete"`
+	}
+	if json.Unmarshal(raw, &in) != nil {
+		return "", a.Errorf("Argumente nicht lesbar")
+	}
+	if len(in.Pakete) == 0 || len(in.Pakete) > 50 {
+		return "", a.Errorf("1 bis 50 Pakete angeben")
+	}
+	var b strings.Builder
+	for i, p := range in.Pakete {
+		fmt.Fprintf(&b, "%d. ", i+1)
+		if !slices.Contains(store.ShipStates, p.Status) {
+			fmt.Fprintf(&b, "%s\n", a.T("Unbekannter Status"))
+			continue
+		}
+		pk := p.mailPackage
+		pk.Source, pk.ForceNew = "mcp", p.Neu
+		now := store.Now()
+		var sh *store.Shipment
+		var note string
+		var err error
+		if p.ID != "" {
+			if sh, err = a.DB.Shipment(p.ID); err != nil || sh.DeletedAt != 0 {
+				fmt.Fprintf(&b, "%s %s\n", a.T("Sendung nicht gefunden:"), p.ID)
+				continue
+			}
+			pk.TrackingNo, pk.Items = store.NormTracking(pk.TrackingNo), cleanShipItems(pk.Items)
+			if pk.TrackingNo != "" && pk.TrackingNo != sh.TrackingNo && sh.TrackingNo != "" {
+				fmt.Fprintf(&b, "%s\n", a.T("Sendung hat schon eine andere Sendungsnummer"))
+				continue
+			}
+			before := sh.Status
+			mergePackage(sh, pk, parseStatusTime(pk.StatusTime, now), true)
+			if err = a.storeShipment(sh); err == nil && before == sh.Status && sh.StatusAt != parseStatusTime(pk.StatusTime, now) {
+				note = a.T("Stand nicht übernommen: es gibt einen neueren")
+			}
+		} else {
+			existed := map[string]bool{}
+			if old, _ := a.DB.ShipmentByTracking(pk.TrackingNo); old != nil {
+				existed[old.ID] = true
+			}
+			sh, note, err = a.applyPackage(context.Background(), nil, pk, now)
+			if err == nil && sh != nil && !existed[sh.ID] && sh.CreatedAt >= now {
+				note = a.T("angelegt")
+			}
+		}
+		if err != nil {
+			return "", a.Errorf("Datenbankfehler")
+		}
+		if sh == nil {
+			fmt.Fprintf(&b, "%s\n", note)
+			continue
+		}
+		if note == "" {
+			note = a.T("aktualisiert")
+		}
+		if err := a.addShipmentDetails(sh, pk.Details); err != nil {
+			return "", a.Errorf("Datenbankfehler")
+		}
+		if strings.TrimSpace(pk.Details) != "" {
+			note += " · " + a.T("Details werden ausgewertet")
+		}
+		fmt.Fprintf(&b, "%s [%s] %s: %s – %s\n", a.mcpNr(sh.JobID), sh.ID, firstNonEmpty(sh.Merchant, sh.Carrier, a.T("Sendung")), shipStatusName(a, sh.Status), note)
+	}
+	return b.String(), nil
 }

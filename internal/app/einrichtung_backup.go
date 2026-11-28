@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"pebble-webhook/internal/i18n"
@@ -93,15 +92,24 @@ func (s *SetupServer) handleBackupUpload(w http.ResponseWriter, r *http.Request)
 func (s *SetupServer) describeBackup(w http.ResponseWriter, name string) {
 	var users []map[string]any
 	var sys systemKeyInfo
+	var sysSince int64
+	var address, sysName string
 	err := withArchiveDB(filepath.Join(s.Boot.BackupDir, name), s.Boot.BackupDir, func(db *store.System) error {
 		list, err := db.Users()
 		if err != nil {
 			return err
 		}
 		for _, u := range list {
-			users = append(users, map[string]any{"id": u.ID, "name": u.Name, "rolle": u.Role, "code_moeglich": u.KeyWrap != ""})
+			users = append(users, map[string]any{"id": u.ID, "name": u.Name, "rolle": u.Role, "code_moeglich": u.KeyWrap != "", "code_seit": db.CodeSince(u)})
 		}
 		sys, _ = archiveSystemKey(db)
+		sysSince = systemCodeSince(db, sys)
+		if sys.Art == "nutzer" {
+			if u, err := db.User(sys.UID); err == nil {
+				sysName = u.Name
+			}
+		}
+		address, _ = db.Get(addressKV)
 		return nil
 	})
 	if err != nil {
@@ -109,16 +117,19 @@ func (s *SetupServer) describeBackup(w http.ResponseWriter, name string) {
 		writeErr(w, 400, "ungueltig", i18n.Tf("Kein gültiges Backup: %s", err.Error()))
 		return
 	}
-	writeJSON(w, 200, map[string]any{"name": name, "nutzer": users, "system": map[string]any{"art": sys.Art, "uid": sys.UID}})
+	writeJSON(w, 200, map[string]any{"name": name, "nutzer": users, "adresse": address,
+		"system": map[string]any{"art": sys.Art, "uid": sys.UID, "name": sysName, "code_seit": sysSince}})
 }
 
+// handleBackupRestore spielt ein Backup ein; abgefragt wird nur der Code des Systemschlüssels. Ist der an einen
+// Admin gebunden, ist es dessen Wiederherstellungscode – dann öffnet er gleich auch dessen Daten. Alle anderen
+// geben ihren Code nach der Anmeldung ein (gleiche Adresse) bzw. werden neu eingeladen (neue Adresse).
 func (s *SetupServer) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Code       string            `json:"code"`
-		Name       string            `json:"name"`
-		Codes      map[string]string `json:"codes"`
-		Systemcode string            `json:"systemcode"`
-		Adresse    string            `json:"adresse"` // neue öffentliche Adresse (leer = die des Backups)
+		Code       string `json:"code"`
+		Name       string `json:"name"`
+		Systemcode string `json:"systemcode"`
+		Adresse    string `json:"adresse"` // öffentliche Adresse dieses Servers (leer = die des Backups)
 	}
 	if readJSON(r, &in) != nil || r.Header.Get("X-App") != "1" || !s.codeOK(r, in.Code) {
 		writeErr(w, http.StatusForbidden, "code", "Nicht erlaubt")
@@ -132,6 +143,11 @@ func (s *SetupServer) handleBackupRestore(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, "ungueltig", "Backup fehlt")
 		return
 	}
+	in.Systemcode = strings.TrimSpace(in.Systemcode)
+	if in.Systemcode == "" {
+		writeErr(w, 400, "code", "Code des Systemschlüssels fehlt")
+		return
+	}
 	p := filepath.Join(s.Boot.BackupDir, in.Name)
 	type keyFile struct {
 		uid int64
@@ -139,45 +155,35 @@ func (s *SetupServer) handleBackupRestore(w http.ResponseWriter, r *http.Request
 	}
 	var keys []keyFile
 	var sysKey []byte
-	var wrong []string
+	wrong := false
 	err := withArchiveDB(p, s.Boot.BackupDir, func(db *store.System) error {
-		deks := map[int64]schluessel.DEK{}
-		for id, code := range in.Codes {
-			if code == "" {
-				continue
-			}
-			uid, err := strconv.ParseInt(id, 10, 64)
-			if err != nil {
-				return err
-			}
-			u, err := db.User(uid)
-			if err != nil {
-				return err
-			}
-			dek, err := schluessel.Unwrap(code, u.KeyWrap, u.ID)
-			if err != nil || dek.ID() != u.KeyID {
-				wrong = append(wrong, u.Name)
-				continue
-			}
-			deks[uid] = dek
-			keys = append(keys, keyFile{uid, dek})
-		}
 		info, ok := archiveSystemKey(db)
 		switch {
 		case !ok:
-		case info.Art == "code" && in.Systemcode != "":
+			return i18n.Errorf("kein Systemschlüssel im Backup")
+		case info.Art == "code":
 			k, err := schluessel.UnwrapSystemCode(in.Systemcode, info.Wrap)
 			if err != nil || schluessel.SystemKeyID(k) != info.KeyID {
-				wrong = append(wrong, i18n.T("Systemschlüssel"))
+				wrong = true
 			} else {
 				sysKey = k
 			}
 		case info.Art == "nutzer":
-			if dek, ok := deks[info.UID]; ok {
-				if k, err := schluessel.UnbindSystemKey(info.Wrap, dek); err == nil && schluessel.SystemKeyID(k) == info.KeyID {
-					sysKey = k
-				}
+			u, err := db.User(info.UID)
+			if err != nil {
+				return err
 			}
+			dek, err := schluessel.Unwrap(in.Systemcode, u.KeyWrap, u.ID)
+			if err != nil || dek.ID() != u.KeyID {
+				wrong = true
+				return nil
+			}
+			k, err := schluessel.UnbindSystemKey(info.Wrap, dek)
+			if err != nil || schluessel.SystemKeyID(k) != info.KeyID {
+				return i18n.Errorf("Systemschlüssel passt nicht zum Code")
+			}
+			sysKey = k
+			keys = append(keys, keyFile{u.ID, dek})
 		}
 		return nil
 	})
@@ -185,8 +191,8 @@ func (s *SetupServer) handleBackupRestore(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, "ungueltig", i18n.Tf("Kein gültiges Backup: %s", err.Error()))
 		return
 	}
-	if len(wrong) > 0 {
-		writeJSON(w, http.StatusForbidden, map[string]any{"code": "code", "fehler": i18n.T("Code falsch") + ": " + strings.Join(wrong, ", "), "falsch": wrong})
+	if wrong {
+		writeErr(w, http.StatusForbidden, "code", "Code falsch")
 		return
 	}
 	// Schlüssel ablegen – nie einen vorhandenen, anderen überschreiben.

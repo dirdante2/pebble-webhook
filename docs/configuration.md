@@ -52,7 +52,7 @@ Two parts:
 
 | Part | Covers | Applies |
 |---|---|---|
-| **Personal** | language, Pebble gestures, Joplin, display and memory | at once; stored in that user's encrypted database; without an own value the system value applies |
+| **Personal** | language, Pebble gestures, Joplin, e-mail inbox, display and memory | at once; stored in that user's encrypted database; without an own value the system value applies |
 | **System** | address, OpenAI, prices, retention, updates, backups | to all users; only admins see and change them; service restarts after saving (a few seconds) |
 
 Every save is validated first. Invalid values are rejected with a message and not stored, so the service keeps running.
@@ -73,6 +73,7 @@ Every save is validated first. Invalid values are rejected with a message and no
 | OpenAI | API key and base URL, transcription (OpenAI or Pebble transcript), models for transcription, titles, research and notes, reasoning effort, cost limit per research, max output tokens |
 | Prices (Preise) | prices for the cost overview and the research cost limit; research stays disabled while a research price is missing |
 | Joplin | switch *aktiv/inaktiv*; when active, server, account, password and top notebook are set up and tested under *Status → Joplin* |
+| E-mail | set up under *User → E-mail*: IMAP inbox (server, port 993 = TLS, user, password, folder, interval, days for the first check), SMTP for later sending, connection test, allowed senders (addresses or domains; empty = all). Mails become notes, order and parcel mails become shipments (*Shipments*) |
 | Retention (Fristen) | empty trash after N days (recordings are only deleted together with their entry from the trash), delete empty recordings (no speech) after N hours – failed entries are never deleted automatically, auto-close plannings, retries, minimum free disk space |
 | Display and memory | how long done items stay active, visit gap for "new" (shared by all devices), minimum history entries, memory training size |
 | Access and updates | web push contact, update channel (stable / beta / nightly), automatic update (on by default, daily at `AUTO_UPDATE_TIME`, default 04:00), update source (`owner/repo`, `aus` = off) |

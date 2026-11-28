@@ -369,7 +369,29 @@ func (s *System) AddUser(u *User) (int64, error) {
 	}
 	u.ID = id
 	s.noteUserID(id)
+	if u.KeyWrap != "" {
+		s.noteCodeSince(id)
+	}
 	return id, nil
+}
+
+// codeSincePrefix: kv „code_seit:<id>“ – wann der Wiederherstellungscode des Nutzers zuletzt entstand (ms).
+const codeSincePrefix = "code_seit:"
+
+func (s *System) noteCodeSince(id int64) {
+	kvSet(s.DB, codeSincePrefix+fmt.Sprint(id), fmt.Sprint(Now()))
+}
+
+// CodeSince liefert, seit wann der Wiederherstellungscode des Nutzers gilt (ms). Codes von vor dem Merken
+// tragen das Anlagedatum des Nutzers.
+func (s *System) CodeSince(u *User) int64 {
+	v, _ := kvGet(s.DB, codeSincePrefix+fmt.Sprint(u.ID))
+	var at int64
+	fmt.Sscan(v, &at)
+	if at > 0 {
+		return at
+	}
+	return u.CreatedAt
 }
 
 const userIDMaxKey = "nutzer_id_max"
@@ -411,8 +433,11 @@ func (s *System) SetUserLocked(id int64, locked bool) error {
 }
 
 func (s *System) SetUserKey(id int64, keyID, wrap string) error {
-	_, err := s.DB.Exec(`UPDATE users SET key_id = ?, key_wrap = ? WHERE id = ?`, keyID, wrap, id)
-	return err
+	if _, err := s.DB.Exec(`UPDATE users SET key_id = ?, key_wrap = ? WHERE id = ?`, keyID, wrap, id); err != nil {
+		return err
+	}
+	s.noteCodeSince(id)
+	return nil
 }
 
 // DeleteUser entfernt den Nutzer samt Anmeldung und Zugängen aus system.db (Dateien löscht der Aufrufer).
@@ -428,6 +453,9 @@ func (s *System) DeleteUser(id int64) error {
 		if _, err := tx.Exec(q, id); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.Exec(`DELETE FROM kv WHERE k = ?`, codeSincePrefix+fmt.Sprint(id)); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

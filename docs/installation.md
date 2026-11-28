@@ -65,7 +65,7 @@ services:
       PGID: "1000"                               # group of all data on the host (id -g)
       # LISTEN: 0.0.0.0:8080                     # listen address inside the container
       # DATA_DIR: /config/data                   # databases (system.db, users/<id>/daten.db)
-      # KEY_DIR: /config/keys                    # encryption key per user – not in backups, keep a copy
+      # KEY_DIR: /keys                           # encryption keys – own volume, never in backups; lost keys = recovery code needed
       # MEDIA_DIR: /config/medien                # recordings and images per user
       # BACKUP_DIR: /config/backup               # backup archives
       # PEBBLE_ENV_FILE: /config/env             # optional file with further KEY=value lines
@@ -73,7 +73,8 @@ services:
       # OPENAI_API_KEY: sk-...                   # fixed from here and locked in the app; else set in the app
       # YOUTUBE_API_KEY: AIza...                 # fixed from here and locked in the app; else set in the app
     volumes:
-      - pebble-config:/config                    # everything in one Docker volume (default)
+      - pebble-config:/config                    # data, media, backups (default)
+      - pebble-keys:/keys                        # encryption keys, kept apart from data and backups (default)
       # - ./config:/config                       # or a folder on the host instead of the volume
       # Own folders, e.g. on a NAS or separate disks – set the matching variable above as well:
       # - /srv/pebble/data:/data                 # DATA_DIR: /data
@@ -82,6 +83,7 @@ services:
       # - /mnt/nas/pebble-backup:/backup         # BACKUP_DIR: /backup
 volumes:
   pebble-config:
+  pebble-keys:
 ```
 
 ### Variables
@@ -91,7 +93,7 @@ All optional.
 | Variable | Default | Holds / does |
 |---|---|---|
 | `DATA_DIR` | `/config/data` | databases: `system.db` and `users/<id>/daten.db` |
-| `KEY_DIR` | `/config/keys` | encryption key per user (never in backups – keep it safe) |
+| `KEY_DIR` | `/keys` | encryption keys in their own volume (never in backups). Older containers: keys move from `/config/keys` on start once `/keys` is mounted |
 | `MEDIA_DIR` | `/config/medien` | recordings and images per user (`<id>/audio`, `<id>/bilder`) |
 | `BACKUP_DIR` | `/config/backup` | backup archives |
 | `PEBBLE_ENV_FILE` | `/config/env` | optional file with further `KEY=value` lines |

@@ -18,6 +18,8 @@ pebble-webhook has a built-in [MCP](https://modelcontextprotocol.io) server. AI 
 | `punkt_lesen` | Full text for items: the note with key facts, hints and transcript, or the current state of a planning. |
 | `punkte_abhaken` | Tick items off one by one (`offen: true` re-opens them). |
 | `termine` | Appointments with date, time, place and number, starting with today's date. Optional: `tage` (next N days), `vergangene` (also past N days). |
+| `sendungen` | Orders and parcels with id, latest status, carrier and tracking number; open ones by default. Optional: `erledigte` (also the last done ones). |
+| `sendungen_melden` | Create parcels or update their status (`pakete`: status, merchant, order and tracking number, items with unit price, status text, time, expected date, `details` text with links/total/address that the AI turns into key facts and links; `id` or `neu` to settle ambiguous matches). An older status never overwrites a newer one; done is set only by the user. |
 | `notizen_suchen` | Full-text search in all notes, appointments and plannings (same as the search bar). |
 | `notiz_lesen` | Full text of any note or planning by number (`#63`), also when it is in no list. |
 

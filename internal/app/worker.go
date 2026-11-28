@@ -25,6 +25,7 @@ func (a *App) Run(ctx context.Context) {
 	a.migrateMedia()
 	a.sortAudio()
 	a.Cleanup()
+	a.backfillShipments()
 	lastCleanup := time.Now()
 	for {
 		for ctx.Err() == nil {
@@ -46,6 +47,7 @@ func (a *App) Run(ctx context.Context) {
 		a.remindDue()
 		a.trainIfDue(ctx)
 		a.learnObservations(ctx)
+		a.mailSyncIfDue(ctx)
 		// Suchindex nachziehen (beim ersten Mal ganz – bei großem Bestand einige Sekunden), damit die Suche selbst kaum warten muss.
 		if err := a.DB.SearchSync(); err != nil {
 			logf("Suchindex: %v", err)
@@ -158,8 +160,29 @@ func (a *App) step(ctx context.Context, j *store.Job) error {
 	case store.StateTranscribed:
 		switch j.Mode {
 		case "diktat":
-			if err := a.analyseDictation(ctx, j); err != nil {
-				return err
+			// Mail: erst prüfen, ob sie eine Sendung meldet; sonst wie jede Notiz.
+			// Mail: Vorstufen (auslesen, prüfen); gefährlich → angehalten bis zur Freigabe. Danach nach der Einordnung
+			// des Entscheidungsmodells: sicher Notiz → gleich die Notiz-Auswertung, sonst erst auf Sendung prüfen.
+			handled := false
+			if j.Source == "mail" {
+				held, err := a.prepareMail(ctx, j)
+				if err != nil {
+					return err
+				}
+				if held {
+					j.State = store.StateProcessed
+					return nil
+				}
+				if mc := parseDictation(j.Result).Mail; !(mc.Art == "notiz" && mc.ArtSicher >= a.Cfg.DecisionMinConf) {
+					if handled, err = a.analyseMail(ctx, j); err != nil {
+						return err
+					}
+				}
+			}
+			if !handled {
+				if err := a.analyseDictation(ctx, j); err != nil {
+					return err
+				}
 			}
 			j.State = store.StateProcessed
 			if j.DeletedAt != 0 {

@@ -35,7 +35,8 @@ TELEMETRIE_KEY="${PEBBLE_TELEMETRIE_KEY:-$(envwert PEBBLE_TELEMETRIE_KEY)}"
 
 deploy/whisper-engine.sh # lokale Transkription; baut nur, wenn sie fehlt oder veraltet ist
 go vet ./...
-go test ./...
+# Volltest nur vor dem Release-Build (release.sh) oder auf Anfrage: PEBBLE_TEST=1 deploy/deploy.sh
+[ "${PEBBLE_TEST:-}" = 1 ] && go test ./...
 mkdir -p bin
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X 'main.version=$VERSION' -X 'main.telemetrieURL=$TELEMETRIE_URL' -X 'main.telemetriePepper=$TELEMETRIE_PEPPER' -X 'main.telemetrieKey=$TELEMETRIE_KEY'" -o bin/pebble-webhook ./cmd/pebble-webhook
 

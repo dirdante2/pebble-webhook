@@ -281,6 +281,6 @@ func fetchORCatalog(ctx context.Context) (*orCatalog, error) {
 		sort.SliceStable(list, func(i, j int) bool { return list[i].cost() < list[j].cost() })
 	}
 	// Kurztitel, Auswertung und Recherche teilen dieselben Textmodelle.
-	areas[config.AreaDictation], areas[config.AreaResearch] = areas[config.AreaTitle], areas[config.AreaTitle]
+	areas[config.AreaDictation], areas[config.AreaResearch], areas[config.AreaMail] = areas[config.AreaTitle], areas[config.AreaTitle], areas[config.AreaTitle]
 	return &orCatalog{Version: orCatalogVersion, Time: now.UTC(), Areas: areas}, nil
 }

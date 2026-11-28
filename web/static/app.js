@@ -66,6 +66,8 @@ function T(teile, ...werte) {
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const zeit = (ms) => new Date(ms).toLocaleString(LOCALE, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+// Unter jedem Codefeld: von wann der gültige Wiederherstellungscode ist – so tippt niemand einen alten ein.
+const codeDatum = (ms) => (ms ? T`<p class="leise hilfe">${esc(tx('Gültig ist der Code vom {0}.', zeit(ms)))}</p>` : '');
 // Datum und Uhrzeit ohne Jahr, für die Karten im Verlauf.
 // Kurz: „21.11, 18:53“ – Punkt am Ende des Datums weg, das Komma trennt schon (Nutzer 22.11.2026).
 const kurz = (ms) => `${new Date(ms).toLocaleDateString(LOCALE, { day: '2-digit', month: '2-digit' }).replace(/\.$/, '')}, ${new Date(ms).toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' })}`;
@@ -112,7 +114,7 @@ class NetzFehler extends Error {}
 async function api(pfad, opt = {}) {
   const kopf = { 'X-App': '1', 'X-Sprache': SPRACHE, ...(opt.headers || {}) };
   let body = opt.body;
-  if (body && !(body instanceof FormData) && typeof body !== 'string') {
+  if (body && !(body instanceof FormData) && !(body instanceof Blob) && typeof body !== 'string') {
     body = JSON.stringify(body);
     kopf['Content-Type'] = 'application/json';
   }
@@ -390,29 +392,43 @@ async function aendereAbgelegt(pfad, fn) {
 
 // ---------- Ausgang: Aktionen vormerken und bei Verbindung senden ----------
 
-let sendetGerade = false;
+let sendetGerade = false, nochmalSenden = false;
+// Aufnahme eines Postens als Feld: vorab gestreamt (strom=<Teile>, siehe neuerStrom) oder als ganze Datei.
+// Fehlen dem Server Teile (409 strom_unvollstaendig), geht sofort die ganze Datei hinterher; lokal bleibt sie bis zur Bestätigung.
+async function sendeMitAudio(pfad, p, felder, name) {
+  const form = () => {
+    const f = new FormData();
+    for (const [k, v] of Object.entries(felder)) if (v) f.set(k, v);
+    if (p.audio && p.strom && !p.stromFehlt) f.set('strom', String(p.strom));
+    else if (p.audio) f.set('audio', p.audio, name);
+    else f.set('text', p.text);
+    return f;
+  };
+  const laufend = stroeme.get(p.client_id);
+  if (p.audio && p.strom && !p.stromFehlt && laufend && !(await laufend.fertig())) { p.stromFehlt = true; await lege('ausgang', p); }
+  try {
+    return await api(pfad, { method: 'POST', body: form() });
+  } catch (e) {
+    if (!(e instanceof ApiFehler && e.code === 'strom_unvollstaendig')) throw e;
+    p.stromFehlt = true;
+    await lege('ausgang', p);
+    return api(pfad, { method: 'POST', body: form() });
+  }
+}
 async function sendeAusgang() {
-  if (sendetGerade) return;
+  if (sendetGerade) { nochmalSenden = true; return; }
   sendetGerade = true;
+  nochmalSenden = false;
   try {
     const posten = (await alle('ausgang')).filter((p) => p.zustand === 'wartet').sort((a, b) => a.zeit - b.zeit);
     for (const p of posten) {
       try {
         if (p.typ === 'antwort') {
-          const form = new FormData();
-          form.set('client_id', p.client_id);
-          form.set('zeit', String(p.zeit));
-          if (p.audio) form.set('audio', p.audio, 'antwort');
-          else form.set('text', p.text);
-          await api(p.planung ? T`/api/planungen/${p.planung}/antwort` : '/api/planungen', { method: 'POST', body: form });
+          await sendeMitAudio(p.planung ? T`/api/planungen/${p.planung}/antwort` : '/api/planungen', p,
+            { client_id: p.client_id, zeit: String(p.zeit) }, 'antwort');
         } else if (p.typ === 'notiz' || p.typ === 'anweisung') {
-          const form = new FormData();
-          form.set('client_id', p.client_id);
-          form.set('zeit', String(p.zeit));
-          if (p.kontext) form.set('kontext', p.kontext);
-          if (p.audio) form.set('audio', p.audio, p.typ);
-          else form.set('text', p.text);
-          await api(p.typ === 'notiz' ? '/api/notizen' : T`/api/eintraege/${p.eintrag}/anweisung`, { method: 'POST', body: form });
+          await sendeMitAudio(p.typ === 'notiz' ? '/api/notizen' : T`/api/eintraege/${p.eintrag}/anweisung`, p,
+            { client_id: p.client_id, zeit: String(p.zeit), kontext: p.kontext }, p.typ);
           if (p.typ === 'anweisung') { ladeZaehler(); aktuell?.neuLaden?.(); }
         } else if (p.typ === 'notizantwort') {
           await api(T`/api/eintraege/${p.eintrag}/antwort`, { method: 'POST', body: { antworten: p.antworten, zeit: p.zeit } });
@@ -424,6 +440,7 @@ async function sendeAusgang() {
           await api(T`/api/listenpunkte/${p.punkt}/haken`, { method: 'POST' });
         }
         await loesche('ausgang', p.client_id);
+        stroeme.delete(p.client_id);
       } catch (e) {
         if (e instanceof NetzFehler || (e instanceof ApiFehler && (e.status === 401 || e.status >= 500))) break; // später erneut
         if (e instanceof ApiFehler && e.code === 'geschlossen' && p.typ === 'antwort') {
@@ -438,8 +455,11 @@ async function sendeAusgang() {
   } finally {
     sendetGerade = false;
   }
+  if (nochmalSenden) return sendeAusgang();
   if (aktuell?.name === 'verlauf') zeigeAusgang();
 }
+// Unvollständig Gesendetes (z. B. Netz während der Aufnahme weg) alle 10 min erneut versuchen, bis es bestätigt ist.
+setInterval(() => sendeAusgang(), 10 * 60 * 1000);
 
 async function merkeVor(posten) {
   await lege('ausgang', { client_id: neueId(), zeit: Date.now(), zustand: 'wartet', ...posten });
@@ -504,6 +524,9 @@ const routen = [
   [/^\/planung\/([0-9a-f]+)$/, 'planung', zeigePlanung],
   [/^\/planung\/([0-9a-f]+)\/antwort$/, 'antwort', (id) => eingabeVonAdresse(T`/planung/${id}`, () => eingabeAntwort(id))],
   [/^\/tags\/(eintrag|planung)\/([0-9a-f]+)$/, 'tags', zeigeTags],
+  [/^\/sendungen$/, 'umzug', () => { try { localStorage.setItem('verlauf-art', 'sendung'); } catch { /* nur Komfort */ } geheZu('/', true); }],
+  [/^\/sendung\/([0-9a-f]+)$/, 'sendung', zeigeSendung],
+  [/^\/sendung\/([0-9a-f]+)\/bearbeiten$/, 'sendungBearbeiten', zeigeSendungBearbeiten],
   [/^\/listen$/, 'listen', () => zeigeListen('')],
   [/^\/listen\/gruppe\/([^/]+)$/, 'listen', (g) => zeigeListen(decodeURIComponent(g))],
   [/^\/liste\/([0-9a-f]+)$/, 'liste', zeigeListe],
@@ -553,6 +576,7 @@ const routen = [
   [/^\/konto\/token$/, 'tokenNeu', zeigeTokenNeu],
   [/^\/konto\/mcp$/, 'umzug', () => geheZu('/konto/verbinden', true)],
   [/^\/konto\/kalender$/, 'kalender', zeigeKalender],
+  [/^\/konto\/email$/, 'email', zeigeEmail],
   // Frühere Adressen (vor der Seite Benutzer).
   [/^\/status\/(zugang|zugang\/code|geraet|mcp|kalender)$/, 'umzug', () => geheZu({ zugang: '/konto', 'zugang/code': '/konto/code', geraet: '/konto/geraet', mcp: '/konto/verbinden', kalender: '/konto/kalender' }[location.pathname.slice(8)] + location.search, true)],
   [/^\/admin\/nutzer$/, 'nutzer', zeigeNutzer],
@@ -579,6 +603,169 @@ let aufnahmeKontext = null;
 // Suche, aus der die offene Notiz oder Planung kommt (Suchtext), sonst null; suchStand = geladene Treffer und Scrollstand.
 let sucheHerkunft = null, suchStand = null;
 const DETAIL = ['eintrag', 'planung', 'tags', 'antwort', 'umhaengen', 'einsortieren'];
+
+// ---------- Wischen auf der Detailseite: links = nächste (ältere), rechts = vorige Notiz ----------
+// Die Reihe kommt aus der Ansicht, aus der die Notiz geöffnet wurde (Verlauf mit Filter, Suche, Liste); ohne sie
+// (Neuladen, Direktlink) der ungefilterte Verlauf über /api/verlauf/nachbarn. Ersetzt den Verlaufseintrag, damit
+// „Zurück“ weiter zur Ausgangsansicht führt.
+const WISCH_QUELLEN = { verlauf: 'a.karte[href^="/eintrag/"], a.karte[href^="/planung/"]', suche: 'a.treffer', liste: 'a.lptitel' };
+let wischReihe = null, wischStart = null, wischLaeuft = false;
+const ruhig = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+async function wischZiel(schritt) {
+  const hier = T`/${aktuell.name}/${aktuell.arg}`;
+  const i = wischReihe ? wischReihe.indexOf(hier) : -1;
+  if (i >= 0) return wischReihe[i + schritt] || null;
+  try {
+    let n = nachbarnMerk.get(hier);
+    if (!n || Date.now() - n.zeit > 5 * 60 * 1000) {
+      n = { ...(await api(T`/api/verlauf/nachbarn?typ=${aktuell.name}&id=${aktuell.arg}`)), zeit: Date.now() };
+      nachbarnMerk.set(hier, n);
+    }
+    const z = schritt > 0 ? n.naechster : n.vorher;
+    return z ? T`/${z.typ}/${z.id}` : null;
+  } catch { return null; }
+}
+// Voriger und nächster Eintrag liegen schon im Zwischenspeicher, wenn gewischt wird: nur die Daten (JSON),
+// keine Bilder oder Videos – die lädt erst die angezeigte Seite.
+const nachbarnMerk = new Map(), vorgeladen = new Map();
+// vorschau: je Richtung (1 = nächste, -1 = vorige) { ziel, inhalt } für die Vorschau beim Wischen; ziel=null = Ende
+// der Reihe (dann lässt sich in diese Richtung nicht wischen). Die Vorschau zeigt den Text ohne Bilder, Videos, Audio.
+let vorschau = { fuer: null }, peek = null;
+const vorschauFuer = (schritt) => (vorschau.fuer === aktuell ? vorschau[schritt] : undefined);
+function vorschauInhalt(html) {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  for (const m of t.content.querySelectorAll('img, picture, video, audio, source, iframe, object, embed')) m.remove();
+  return t.content;
+}
+async function ladeNachbarnVor() {
+  const hier = aktuell;
+  vorschau = { fuer: hier };
+  await Promise.all([1, -1].map(async (schritt) => {
+    const ziel = await wischZiel(schritt);
+    if (aktuell !== hier) return;
+    const m = ziel?.match(/^\/(eintrag|planung)\/([0-9a-f]+)$/);
+    if (!m) { if (!ziel) vorschau[schritt] = { ziel: null }; return; }
+    let d = await lies('eintraege', m[2]);
+    if (!d || Date.now() - (vorgeladen.get(m[2]) || 0) > 2 * 60 * 1000) {
+      try {
+        d = await api(T`/api/${m[1] === 'planung' ? 'planungen' : 'eintraege'}/${m[2]}`);
+        await lege('eintraege', d);
+        vorgeladen.set(m[2], Date.now());
+      } catch { /* offline: Vorschau aus dem Zwischenspeicher, sonst keine */ }
+    }
+    if (!d || aktuell !== hier) return;
+    // Eine Runde zeigt ihre Planung.
+    if (m[1] === 'eintrag' && d.planung) { const p = await lies('eintraege', d.planung); if (p?.typ === 'planung') d = p; }
+    try {
+      vorschau[schritt] = { ziel, inhalt: vorschauInhalt(d.typ === 'planung' ? planungHtml(d, false) : eintragHtml(d, false)) };
+    } catch { /* ohne Vorschau wird trotzdem gewischt */ }
+  }));
+}
+// Vorschau-Ebene neben der Seite, unter dem Kopf; liegt fest im Fenster, damit sie oben beginnt wie die neue Seite.
+function zeigePeek(schritt) {
+  if (peek?.schritt === schritt) return peek;
+  peek?.el.remove();
+  peek = null;
+  const v = vorschauFuer(schritt);
+  if (!v?.inhalt) return null;
+  const el = document.createElement('div');
+  el.className = 'wisch-vorschau';
+  el.inert = true;
+  el.setAttribute('aria-hidden', 'true');
+  Object.assign(el.style, { top: `${Math.max(0, document.querySelector('header.kopf')?.getBoundingClientRect().bottom || 0)}px`, left: `${seite.offsetLeft - window.scrollX}px`, width: `${seite.offsetWidth}px` });
+  el.append(v.inhalt.cloneNode(true));
+  document.body.append(el);
+  peek = { el, schritt, ziel: v.ziel };
+  return peek;
+}
+function peekWeg() { peek?.el.remove(); peek = null; document.documentElement.classList.remove('wischt'); }
+// Wartet, bis die neue Seite gezeichnet ist (Inhalt von seite ausgetauscht), höchstens 800 ms.
+const neuGezeichnet = () => new Promise((fertig) => {
+  const b = new MutationObserver(() => { b.disconnect(); fertig(); });
+  b.observe(seite, { childList: true });
+  setTimeout(() => { b.disconnect(); fertig(); }, 800);
+});
+async function wischen(schritt) {
+  if (wischLaeuft) return;
+  wischLaeuft = true;
+  const p = peek, breite = window.innerWidth;
+  try {
+    const ziel = p?.ziel || await wischZiel(schritt);
+    if (!ziel) {
+      if (seite.style.transform && !ruhig()) seite.animate([{ transform: seite.style.transform }, { transform: 'translateX(0)' }], { duration: 150, easing: 'ease-out' });
+      return;
+    }
+    if (!ruhig()) {
+      const dauer = 200, art = { duration: dauer, easing: 'ease-out', fill: 'forwards' };
+      const laeufe = [seite.animate([{ transform: seite.style.transform || 'translateX(0)' }, { transform: `translateX(${-schritt * breite}px)` }], art)];
+      if (p) laeufe.push(p.el.animate([{ transform: p.el.style.transform }, { transform: 'translateX(0)' }], art));
+      await Promise.all(laeufe.map((a) => a.finished));
+    }
+    if (!p) seite.style.opacity = '0';
+    history.replaceState(null, '', ziel);
+    const gezeichnet = neuGezeichnet();
+    zeige();
+    await gezeichnet;
+    for (const a of seite.getAnimations()) a.cancel();
+    seite.style.transform = '';
+    seite.style.opacity = '';
+    if (!p && !ruhig()) seite.animate([{ transform: `translateX(${schritt * 30}%)`, opacity: 0 }, { transform: 'translateX(0)', opacity: 1 }], { duration: 180, easing: 'ease-out' });
+  } finally {
+    wischLaeuft = false;
+    seite.style.transform = '';
+    seite.style.opacity = '';
+    peekWeg();
+  }
+}
+// Kein Wischen auf Bedienelementen, wischbaren Karten und waagerecht scrollbaren Bereichen.
+function wischErlaubt(el) {
+  if (el.closest('input, textarea, select, audio, video, [contenteditable], .wisch, dialog')) return false;
+  for (let e = el; e && e !== seite; e = e.parentElement) {
+    if (e.scrollWidth > e.clientWidth + 2 && /(auto|scroll)/.test(getComputedStyle(e).overflowX)) return false;
+  }
+  return true;
+}
+seite.addEventListener('touchstart', (ev) => {
+  wischStart = null;
+  if (aktuell?.name !== 'eintrag' && aktuell?.name !== 'planung') return;
+  if (ev.touches.length !== 1 || wischLaeuft || document.querySelector('dialog[open]') || !wischErlaubt(ev.target)) return;
+  const t = ev.touches[0];
+  wischStart = { x: t.clientX, y: t.clientY, waagerecht: null };
+}, { passive: true });
+seite.addEventListener('touchmove', (ev) => {
+  if (!wischStart) return;
+  const t = ev.touches[0], dx = t.clientX - wischStart.x, dy = t.clientY - wischStart.y;
+  if (wischStart.waagerecht === null && Math.hypot(dx, dy) > 12) wischStart.waagerecht = Math.abs(dx) > 2 * Math.abs(dy);
+  if (wischStart.waagerecht === false) { wischStart = null; return; }
+  if (!wischStart.waagerecht || ruhig()) return;
+  const schritt = dx < 0 ? 1 : -1, v = vorschauFuer(schritt);
+  // Am Ende der Reihe bewegt sich nichts.
+  if (v && !v.ziel) { seite.style.transform = ''; peekWeg(); return; }
+  document.documentElement.classList.add('wischt');
+  const p = zeigePeek(schritt);
+  seite.style.transform = `translateX(${p ? dx : dx * 0.35}px)`;
+  if (p) p.el.style.transform = `translateX(${dx + schritt * window.innerWidth}px)`;
+}, { passive: true });
+const wischEnde = (ev) => {
+  const s = wischStart;
+  wischStart = null;
+  if (!s?.waagerecht) { seite.style.transform = ''; peekWeg(); return; }
+  const dx = (ev.changedTouches?.[0]?.clientX ?? s.x) - s.x, schritt = dx < 0 ? 1 : -1, v = vorschauFuer(schritt);
+  if (ev.type === 'touchend' && !(v && !v.ziel) && Math.abs(dx) >= Math.min(120, window.innerWidth * 0.25) && !getSelection()?.toString()) return wischen(schritt);
+  // Zurückschnappen: Seite in die Mitte, Vorschau wieder hinaus.
+  const p = peek;
+  peek = null;
+  if (seite.style.transform && !ruhig()) {
+    const art = { duration: 160, easing: 'ease-out' };
+    seite.animate([{ transform: seite.style.transform }, { transform: 'translateX(0)' }], art);
+    if (p) p.el.animate([{ transform: p.el.style.transform }, { transform: `translateX(${p.schritt * window.innerWidth}px)` }], art).finished.then(() => p.el.remove());
+  } else p?.el.remove();
+  if (!p) document.documentElement.classList.remove('wischt'); else setTimeout(() => { if (!peek) document.documentElement.classList.remove('wischt'); }, 200);
+  seite.style.transform = '';
+};
+seite.addEventListener('touchend', wischEnde);
+seite.addEventListener('touchcancel', wischEnde);
 
 async function zeige() {
   besuche.aktiv();
@@ -616,7 +803,14 @@ async function zeige() {
     zeigeLeeren();
     if (!offen) starteLive();
     maleMenue();
+    // Wischen auf der Detailseite: Reihenfolge der Ausgangsansicht merken (so wie dort angezeigt, mit Filter/Suche).
+    if (name === 'eintrag' || name === 'planung') {
+      const wahl = WISCH_QUELLEN[vorher];
+      if (wahl) wischReihe = [...new Set([...seite.querySelectorAll(wahl)].map((a) => a.getAttribute('href')))];
+      else if (!DETAIL.includes(vorher)) wischReihe = null;
+    }
     const diese = aktuell;
+    if (name === 'eintrag' || name === 'planung') setTimeout(() => { if (aktuell === diese) ladeNachbarnVor(); }, 300);
     try {
       await fn(...m.slice(1));
     } catch (e) {
@@ -838,10 +1032,10 @@ function karte(e) {
   const zu = istErledigt(e);
   const termin = t && !zu ? T`<div class="terminkarte${t.verpasst ? ' verpasst' : ''}"><span>${t.verpasst ? T('<span class="badge alarm">verpasst</span> ') : ''}${t.bestaetigt ? `${erledigtZeichen} ` : ''}${esc(terminZeit(t))}${t.ort ? ` · ${esc(t.ort)}` : ''}</span></div>` : ''; // Bestätigen per Wischen nach rechts
   return T`<a class="karte${neu}${t?.verpasst ? ' alarmkarte' : ''}${zu ? ' erledigt' : ''}" href="${planung ? '/planung/' : '/eintrag/'}${e.id}" ${kartenDaten(e)}>
-    <div class="zeile"><span>${nrHtml(e.nr)}${t ? T`<span class="badge termin">${terminArt(e.termin)}</span>` : T`<span class="badge ${esc(e.modus)}">${esc(MODUS[e.modus] || e.modus)}</span>${runde}`} ${planung && !zu ? planungZeichen(e.planung_status === 'offen') : ''}${e.liste ? T` <span class="badge liste">${esc(listenName(e.liste))}</span>${e.liste.erledigt && !zu ? ` ${erledigtZeichen}` : ''}` : ''}${e.doppelt ? T` <span class="badge doppelt">${e.doppelt.nr ? tx('Doppelt #{0}', e.doppelt.nr) : tx('Doppelt')}</span>` : ''}</span>
+    <div class="zeile"><span>${nrHtml(e.nr)}${t ? T`<span class="badge termin">${terminArt(e.termin)}</span>` : e.sendungen ? T`<span class="badge termin">Sendung</span>` : T`<span class="badge ${esc(e.modus)}">${esc(MODUS[e.modus] || e.modus)}</span>${runde}`} ${planung && !zu ? planungZeichen(e.planung_status === 'offen') : ''}${e.liste ? T` <span class="badge liste">${esc(listenName(e.liste))}</span>${e.liste.erledigt && !zu ? ` ${erledigtZeichen}` : ''}` : ''}${e.doppelt ? T` <span class="badge doppelt">${e.doppelt.nr ? tx('Doppelt #{0}', e.doppelt.nr) : tx('Doppelt')}</span>` : ''}</span>
       <span class="kartenzeit">${stand}<span class="leise">${kartenZeit(e.aufgenommen)}</span></span></div>
     <div class="titel">${esc(e.titel || tx('Ohne Titel'))}</div>
-    ${e.besetzung && !zu ? T`<div class="besetzung klein">${esc(e.besetzung)}</div>` : ''}${zu ? '' : termin}${zu ? '' : vorschau}${!zu && e.tags?.length ? T`<div class="tags">${e.tags.map((t) => T`<span class="tagchip">${esc(t)}</span>`).join('')}</div>` : ''}${fehler}
+    ${e.besetzung && !zu ? T`<div class="besetzung klein">${esc(e.besetzung)}</div>` : ''}${zu ? '' : termin}${zu ? '' : e.sendungen ? sendungVorschau(e.sendungen) : vorschau}${!zu && (e.tags?.length || e.sendungen) ? T`<div class="tags">${(e.sendungen || []).map((s) => T`<span class="tagchip stand-${sendungKlasse(s)}"${sendungUeberfaellig(s) ? T` title="${esc(tx('Erwartet {0} – seitdem kein neuer Stand', sendungTag(s.erwartet)))}"` : ''}>${esc(s.status_name || s.status)}${sendungUeberfaellig(s) ? T` · ${tx('überfällig')}` : ''}</span>`).join('')}${(e.tags || []).map((t) => T`<span class="tagchip">${esc(t)}</span>`).join('')}</div>` : ''}${fehler}
     ${e.fragen ? T`<div class="fragezeile"><span class="badge frage">${fragenText(e.fragen)}</span><span class="btn klein haupt" role="button" data-fragen="${e.id}" data-ftyp="${planung ? 'planung' : 'eintrag'}">Beantworten</span></div>` : ''}</a>`;
 }
 
@@ -1038,6 +1232,22 @@ function terminListeHtml(eintraege) {
   return html || T('<p class="leer">Keine Einträge vorhanden.</p>');
 }
 
+// Sendungen nach Stand gruppiert, je Gruppe der neueste Stand oben; Erledigte zuletzt.
+function sendungListeHtml(eintraege) {
+  const stand = (e) => e.sendungen?.[0]?.status || '';
+  const zeitVon = (e) => e.sendungen?.[0]?.status_zeit || e.eingegangen;
+  const sortiert = [...eintraege].sort((a, b) => zeitVon(b) - zeitVon(a));
+  const offen = sortiert.filter((e) => !istErledigt(e));
+  const gruppen = [
+    [tx('Zugestellt'), offen.filter((e) => ['zugestellt', 'abholbereit'].includes(stand(e)))],
+    [tx('Versendet'), offen.filter((e) => ['versendet', 'in_zustellung', 'problem'].includes(stand(e)))],
+    [tx('Bestellt'), offen.filter((e) => !['zugestellt', 'abholbereit', 'versendet', 'in_zustellung', 'problem'].includes(stand(e)))],
+    [tx('Erledigt'), sortiert.filter(istErledigt)],
+  ];
+  const html = gruppen.filter(([, liste]) => liste.length).map(([name, liste]) => T`<div class="tag">${name}</div>${liste.map(wischKarte).join('')}`).join('');
+  return html || T('<p class="leer">Keine Einträge vorhanden.</p>');
+}
+
 // Einzeiler über dem Verlauf: nächster Termin, rechts die Zahl der Termine in den nächsten 24 Stunden;
 // darüber verpasste, solange nicht bestätigt.
 function terminZeileHtml(t) {
@@ -1109,8 +1319,8 @@ async function zeigeAusgang() {
   };
 }
 
-const ARTEN = [['alles', tx('Alles')], ['diktat', tx('Notizen')], ['termin', SPRACHE === 'en' ? 'Dates' : 'Termine'] /* „Appointments“ passt nicht in die Leiste */, ['planung', tx('Planungen')], ['fragen', tx('Fragen')]];
-const passtArt = (e, art) => (art === 'alles' || (art === 'termin' ? !!e.termin : art === 'diktat' ? e.modus === 'diktat' && !e.termin : e.modus === art));
+const ARTEN = [['alles', tx('Alles')], ['diktat', tx('Notizen')], ['termin', SPRACHE === 'en' ? 'Dates' : 'Termine'] /* „Appointments“ passt nicht in die Leiste */, ['planung', tx('Planungen')], ['sendung', tx('Sendungen')], ['fragen', tx('Fragen')]];
+const passtArt = (e, art) => (art === 'alles' || (art === 'termin' ? !!e.termin : art === 'sendung' ? !!e.sendungen : art === 'diktat' ? e.modus === 'diktat' && !e.termin && !e.sendungen : e.modus === art));
 const passt = (e, art, tags) => (art === 'fragen' ? e.fragen > 0 : passtArt(e, art) && tags.every((t) => (e.tags || []).includes(t)));
 // Gewählte Tags des Verlaufs (alle müssen passen); früher nur einer unter „verlauf-tag“.
 // Tag-Filter: Trichter in der Suchleiste, Dialog mit Mehrfachauswahl (nach Menge sortiert); alle gewählten müssen passen.
@@ -1320,7 +1530,7 @@ async function zeigeVerlauf() {
   const male = () => {
     // Nur offene: ein gerade erledigter Eintrag fällt sofort heraus („Rückgängig“ holt ihn zurück).
     const sicht = eintraege.filter((x) => ausstehend.get(x.id) !== null).map((x) => ausstehend.get(x.id) || x).filter((x) => !nurOffen || art === 'fragen' || !istErledigt(x));
-    liste.innerHTML = !sicht.length && nurOffen && art !== 'fragen' ? T('<p class="leer">Keine offenen Einträge.</p>') : art === 'termin' ? terminListeHtml(sicht) : listeHtml(sicht);
+    liste.innerHTML = !sicht.length && nurOffen && art !== 'fragen' ? T('<p class="leer">Keine offenen Einträge.</p>') : art === 'termin' ? terminListeHtml(sicht) : art === 'sendung' ? sendungListeHtml(sicht) : listeHtml(sicht);
     document.getElementById('wischhinweis').hidden = !liste.querySelector('.wisch');
     maleWahl();
   };
@@ -1471,13 +1681,13 @@ async function zeigeVerlauf() {
       if (aktuell?.name !== 'verlauf') return;
       const da = new Set(eintraege.map((e) => e.id));
       const neue = d.eintraege.filter((e) => !da.has(e.id));
-      // Nur die neuen Karten anhängen statt die ganze (lange) Liste neu zu zeichnen; Termine sortieren anders → ganz.
+      // Nur die neuen Karten anhängen statt die ganze (lange) Liste neu zu zeichnen; Termine und Sendungen sortieren anders → ganz.
       const letzte = [...eintraege].reverse().find((e) => !istNeu(e) && ausstehend.get(e.id) !== null && (!nurOffen || art === 'fragen' || !istErledigt(ausstehend.get(e.id) || e)));
       eintraege = eintraege.concat(neue);
       for (const e of d.eintraege) await lege('verlauf', e);
       mehrBekannt = d.mehr;
       cursor = d.vor_naechste || 0;
-      if (art === 'termin' || !letzte || !liste.querySelector('.wisch')) male();
+      if (art === 'termin' || art === 'sendung' || !letzte || !liste.querySelector('.wisch')) male();
       else {
         liste.insertAdjacentHTML('beforeend', listeHtml(neue.filter((x) => !nurOffen || art === 'fragen' || !istErledigt(x)), tagGruppe(letzte.eingegangen)));
         maleWahl();
@@ -1681,7 +1891,13 @@ async function zeigeTags(art, id) {
 
 // Wert eines Eckdatums: Quellenverweise der KI ([Seite](https://…)) werden kleine Links statt Rohtext.
 const wertHtml = (wert) => esc(wert).replace(/\(?\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)\)?/g, T('<a class="beleg" href="$2" target="_blank" rel="noopener noreferrer">$1</a>'));
-const eckdatenHtml = (liste) => (liste?.length ? T`<dl class="eckdaten">${liste.map((f) => T`<dt>${esc(f.name)}</dt><dd>${wertHtml(f.wert)}</dd>`).join('')}</dl>` : '');
+// vorne: fertige Zeilen {name, html} vor den Eckdaten der KI (z. B. Sendungsdaten); gleichnamige Eckdaten entfallen dann.
+const eckdatenHtml = (liste, vorne = []) => {
+  const namen = new Set(vorne.map((f) => f.name.toLowerCase()));
+  const zeilen = [...vorne.map((f) => T`<dt>${esc(f.name)}</dt><dd>${f.html}</dd>`),
+    ...(liste || []).filter((f) => !namen.has(String(f.name).toLowerCase())).map((f) => T`<dt>${esc(f.name)}</dt><dd>${wertHtml(f.wert)}</dd>`)];
+  return zeilen.length ? T`<dl class="eckdaten">${zeilen.join('')}</dl>` : '';
+};
 const linksHtml = (quellen) => (quellen?.length ? T`<ul class="links">${quellen.map((q) => (/^https?:\/\//.test(q.url) ? T`<li><a href="${esc(q.url)}" target="_blank" rel="noopener noreferrer">${esc(q.titel || q.url)}</a></li>` : T`<li>${esc(q.titel || q.url)}</li>`)).join('')}</ul>` : '');
 // Ein Block der Detailseite; ohne Inhalt entfällt er samt Überschrift.
 const block = (titel, inhalt, klasse = '') => (inhalt ? T`<section class="block ${klasse}"><h2>${titel}</h2>${inhalt}</section>` : '');
@@ -1716,7 +1932,8 @@ function analyseHtml(e, aufnahme = '') {
   if (an?.antworten?.length) html += T`<h2>Deine Antworten</h2><dl>${an.antworten.map((x) => T`<dt>${esc(x.frage)}</dt><dd><span class="leise">${x.zeit ? zeit(x.zeit) : tx('Zeit unbekannt')}</span> ${esc(x.antwort)}</dd>`).join('')}</dl>`;
   // Eckdaten zuerst (nur die der Notiz, Listenpunkte tragen keine), darunter getrennt der Listenbezug mit Erledigt-Haken.
   const lp = e.liste?.punkte || [];
-  html += block(tx('Eckdaten'), eckdatenHtml(an?.eckdaten));
+  // Eine Sendung: ihre Daten stehen in den Eckdaten (mehrere Sendungen: je eine Tabelle im Sendungsblock); den Status zeigt der Sendungsblock.
+  html += block(tx('Eckdaten'), eckdatenHtml(e.sendungen?.length ? (an?.eckdaten || []).filter((f) => f.name !== tx('Status')) : an?.eckdaten, e.sendungen?.length === 1 ? sendungFakten(e.sendungen[0]) : []));
   if (e.liste) {
     html += block(T`Liste <a href="/liste/${e.liste.id}">${esc(listenName(e.liste))}</a>`, lp.map((p) => T`<div class="lp${p.erledigt ? ' erledigt' : ''}"><button class="haken" data-haken="${p.id}" aria-pressed="${!!p.erledigt}" aria-label="${p.erledigt ? tx('Wieder öffnen') : tx('Abhaken')}: ${esc(p.text)}"><span class="hakenbild" aria-hidden="true"></span></button><div class="lptext"><div>${esc(p.text)}</div></div></div>`).join(''), 'listenbezug');
   }
@@ -1754,6 +1971,16 @@ function eintragHtml(e, offline) {
     html += T`<div class="hinweis termin${t.verpasst ? ' schlecht' : t.bestaetigt ? ' gut' : ''}"><strong>${t.verpasst ? T`${terminArt(t)} verpasst` : t.bestaetigt ? T`${terminArt(t)} erledigt` : terminArt(t)}:</strong> ${esc(wann)}${t.ort ? ` · ${esc(t.ort)}` : ''}${erinnerung ? T`<br><span class="leise">${erinnerung}</span>` : ''}</div>`;
   }
 
+  const qm = e.analyse?.mail;
+  if (qm?.status === 'quarantaene') {
+    html += T`<div class="hinweis schlecht"><strong>Verdächtige Mail – nicht ausgewertet.</strong> ${esc(tx('Das Entscheidungsmodell stuft sie mit {0} als gefährlich ein (Manipulation einer KI, Phishing oder Betrug). Erst nach deiner Freigabe wertet die KI sie aus – mit Warnung und ohne entfernte Stellen.', `${Math.round((qm.gefahr || 0) * 100)} %`))}</div>
+      ${(qm.verdaechtig || []).map((v, i) => T`<div class="karte"><blockquote class="${v.entfernt ? 'entfernt' : ''}">${esc(v.text)}</blockquote><div class="leise klein">${esc(v.grund)}</div>
+        <div class="leiste">${v.entfernt ? T`<span class="badge neutral">entfernt</span><button type="button" class="btn klein" data-akt="mail-stelle" data-i="${i}" data-wert="0">Zurückholen</button>` : T`<button type="button" class="btn klein gefahr" data-akt="mail-stelle" data-i="${i}" data-wert="1">Stelle entfernen</button>`}</div></div>`).join('')}
+      <div class="leiste"><button type="button" class="btn" data-akt="mail-freigeben">Freigeben und auswerten</button></div>`;
+  }
+  if (e.haengt_an) html += T`<div class="hinweis">${tx('Folgemail zur Sendung')} <a href="/eintrag/${e.haengt_an.id}">#${e.haengt_an.nr} ${esc(e.haengt_an.titel || '')}</a></div>`;
+  html += (e.sendungen || []).map((s) => sendungBlock(s, e.sendungen.length > 1)).join('');
+  if (e.angehaengt?.length) html += T`<h2>${tx('Mails zur Sendung')}</h2><ul class="sendungmails">${e.angehaengt.map((k) => T`<li><a href="/eintrag/${k.id}">#${k.nr} ${esc(k.titel || tx('ohne Betreff'))}</a> <span class="leise">${esc(kurz(k.zeit))}</span></li>`).join('')}</ul>`;
   // Hauptaktion groß unter dem Kopf, alles Weitere im Mehr-Blatt (Punkte mit Klasse mehrpunkt).
   const haupt = [], mehr = [];
   const punkt = (art, attr, text, klasse = '') => (art === 'a' ? T`<a class="mehrpunkt${klasse}" ${attr}>${text}</a>` : T`<button type="button" class="mehrpunkt${klasse}" ${attr}>${text}</button>`);
@@ -1819,9 +2046,29 @@ function eintragHtml(e, offline) {
   // Ältere Aufträge haben kein Protokoll, dort steht nur der gespeicherte Betrag.
   if (e.ki_anfragen?.length) for (const q of e.ki_anfragen) details.push([kiZweck(q), kiVerbrauch(q)]);
   else if (e.kosten_usd > 0) details.push([e.modus === 'diktat' ? tx('Kosten der KI-Auswertung') : tx('Recherchekosten'), `${e.kosten_usd.toFixed(3)} $`]);
+  // Ergebnisse der Vorstufen: Entscheidungsmodell (Notiz) und bei Mails Auslesen und Sicherheitsprüfung.
+  const pz = (v) => `${Math.round(v * 100)} %`;
+  const ent = e.analyse?.entscheidung;
+  if (ent) {
+    const teile = [];
+    if (ent.typ) teile.push(tx('Typ {0} ({1})', ent.typ, pz(ent.typ_sicher || 0)));
+    if (ent.inhalt) teile.push(tx('Inhalt {0} ({1})', ent.inhalt, pz(ent.inhalt_sicher || 0)));
+    if (ent.liste_passt != null) teile.push(tx('Liste passt {0}', pz(ent.liste_passt)));
+    if (ent.liste) teile.push(tx('Liste {0} ({1})', ent.liste, pz(ent.liste_sicher || 0)));
+    details.push([tx('Entscheidungsmodell'), `${teile.join(' · ') || tx('keine Antwort')} · ${tx('Mindestsicherheit {0}', pz(ent.mindest_sicher || 0))}`]);
+  }
+  const mc = e.analyse?.mail;
+  if (mc) {
+    const pr = { ok: tx('unauffällig'), unsicher: tx('unsicher'), gefaehrlich: tx('gefährlich'), ohne: tx('keine Prüfung (kein Entscheidungsmodell oder keine Antwort)') }[mc.pruefung] || mc.pruefung;
+    details.push([tx('E-Mail-Prüfung'), `${pr}${mc.gefahr != null ? ` · ${tx('gefährlich {0}', pz(mc.gefahr))}` : ''}${mc.status === 'freigegeben' ? ` · ${tx('vom Nutzer freigegeben')}` : ''}`]);
+    if (mc.art) details.push([tx('Art laut Entscheidung'), `${mc.art === 'bestellung' ? tx('Bestellung') : tx('Notiz')} (${pz(mc.art_sicher || 0)})`]);
+    if (mc.verdaechtig?.length) details.push([tx('Verdächtige Stellen'), String(mc.verdaechtig.length)]);
+    if (mc.lesen) details.push([tx('E-Mail lesen'), mc.lesen]);
+  }
   if (e.joplin?.aktiv) details.push([tx('Joplin'), e.joplin.fehler ? T`Übertragung fehlgeschlagen: ${e.joplin.fehler}` : e.joplin.offen ? tx('noch nicht übertragen') : T`übertragen ${zeit(e.joplin.uebertragen)}`]);
   const pebbleText = e.pebble_text && e.pebble_text !== e.transkript ? T`<h3>Transkript der Pebble-App</h3><blockquote>${esc(e.pebble_text)}</blockquote>` : '';
-  if (details.length || pebbleText) html += T`<details class="einklapp technik"><summary>Technische Details</summary>${details.length ? T`<dl>${details.map(([k, v]) => T`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : ''}${pebbleText}</details>`;
+  const auszug = mc?.auszug ? T`<h3>Ausgelesen (E-Mail lesen)</h3><blockquote class="wortlaut">${esc(mc.auszug)}</blockquote>` : '';
+  if (details.length || pebbleText || auszug) html += T`<details class="einklapp technik"><summary>Technische Details</summary>${details.length ? T`<dl>${details.map(([k, v]) => T`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : ''}${pebbleText}${auszug}</details>`;
   return html;
 }
 
@@ -1967,6 +2214,16 @@ async function zeigeEintrag(id) {
       } else if (akt === 'neustart') {
         b.disabled = true;
         melde((await merkeVor({ typ: 'neustart', eintrag: e.id })) ? tx('Neu gestartet') : tx('Vorgemerkt – startet bei Verbindung'));
+        await laden();
+      } else if (akt === 'mail-stelle') {
+        b.disabled = true;
+        await api(T`/api/eintraege/${e.id}/mail/entfernen`, { method: 'POST', body: { stelle: Number(b.dataset.i), entfernt: b.dataset.wert === '1' } });
+        await laden();
+      } else if (akt === 'mail-freigeben') {
+        if (!confirm(tx('Verdächtige Mail freigeben? Die KI wertet sie mit Warnung aus.'))) return;
+        b.disabled = true;
+        await api(T`/api/eintraege/${e.id}/mail/freigeben`, { method: 'POST' });
+        melde(tx('Freigegeben – wird ausgewertet'));
         await laden();
       } else if (akt === 'neu-transkribieren') {
         if (!confirm(tx('Aufnahme neu transkribieren? Danach wertet die KI den neuen Wortlaut neu aus; von Hand korrigierter Wortlaut geht verloren.'))) return;
@@ -2227,17 +2484,22 @@ async function zeigeWortlaut(id) {
 
 // starteAufnahme: Mikrofon an, Aufnahme läuft bis stopp() oder maxSek (0 = ohne Grenze); onEnde(blob, sek)
 // kommt nach dem Stopp, nicht nach verwerfen(). onTick(sek) etwa fünfmal je Sekunde.
-async function starteAufnahme({ maxSek = 0, onTick, onEnde } = {}) {
-  const strom = await navigator.mediaDevices.getUserMedia({ audio: true });
+// Sprachoptimiert: mono, Echo-/Rauschunterdrückung, Opus mit 64 kbit/s. Mit onTeil(blob) kommt etwa jede Sekunde ein Teil
+// (zum Vorab-Senden); die ganze Aufnahme kommt trotzdem in onEnde.
+const AUFNAHME_TYPEN = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4;codecs=opus', 'audio/mp4'];
+async function starteAufnahme({ maxSek = 0, onTick, onEnde, onTeil } = {}) {
+  const strom = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   const teile = [];
   let rekorder;
-  try { rekorder = new MediaRecorder(strom); } catch (f) { strom.getTracks().forEach((t) => t.stop()); throw f; }
+  const typ = AUFNAHME_TYPEN.find((t) => MediaRecorder.isTypeSupported?.(t));
+  try { rekorder = new MediaRecorder(strom, { ...(typ ? { mimeType: typ } : {}), audioBitsPerSecond: 64000 }); }
+  catch { try { rekorder = new MediaRecorder(strom); } catch (f) { strom.getTracks().forEach((t) => t.stop()); throw f; } }
   const start = Date.now();
   let verworfen = false, uhr = null;
   const aus = () => { clearInterval(uhr); strom.getTracks().forEach((t) => t.stop()); };
-  rekorder.ondataavailable = (d) => d.data.size && teile.push(d.data);
+  rekorder.ondataavailable = (d) => { if (!d.data.size) return; teile.push(d.data); if (!verworfen) onTeil?.(d.data, rekorder.mimeType); };
   rekorder.onstop = () => { aus(); if (!verworfen) onEnde?.(new Blob(teile, { type: rekorder.mimeType || 'audio/webm' }), (Date.now() - start) / 1000); };
-  rekorder.start();
+  rekorder.start(onTeil ? 1000 : undefined);
   uhr = setInterval(() => {
     const sek = (Date.now() - start) / 1000;
     if (maxSek && sek >= maxSek && rekorder.state === 'recording') rekorder.stop();
@@ -2248,6 +2510,26 @@ async function starteAufnahme({ maxSek = 0, onTick, onEnde } = {}) {
     stopp() { if (rekorder.state === 'recording') rekorder.stop(); },
     verwerfen() { verworfen = true; if (rekorder.state === 'recording') rekorder.stop(); else aus(); },
   };
+}
+
+// neuerStrom: Teile einer laufenden Aufnahme nacheinander vorab an den Server (POST /api/aufnahmen/{id}/teil?n=k).
+// fertig() → true, wenn alle angekommen sind; sonst schickt der Ausgang die ganze Datei. Nur im Speicher dieser Seite.
+const stroeme = new Map();
+function neuerStrom(id) {
+  let n = 0, ok = true, kette = Promise.resolve();
+  const s = {
+    get teile() { return n; },
+    schicke(teil, mime) {
+      const k = n++;
+      kette = kette.then(async () => {
+        if (!ok) return;
+        try { await api(T`/api/aufnahmen/${id}/teil?n=${k}`, { method: 'POST', headers: { 'Content-Type': (mime || teil.type || 'audio/webm').split(';')[0] }, body: teil }); } catch { ok = false; }
+      });
+    },
+    fertig: () => Promise.race([kette.then(() => ok), new Promise((r) => setTimeout(() => r(false), 15000))]),
+  };
+  stroeme.set(id, s);
+  return s;
 }
 
 // ---------- Notiz aufnehmen (Knopf + im Kopf) ----------
@@ -2280,7 +2562,7 @@ function oeffneEingabe({ titel, hinweis = '', kontext = '', platzhalter = '', ma
   const ring = d.querySelector('.fortschritt');
   const zeitEl = d.querySelector('[data-zeit]');
   const hinweisEl = d.querySelector('[data-hinweis]');
-  let lauf = null, startet = false, fertigGesendet = false;
+  let lauf = null, startet = false, fertigGesendet = false, stromId = '', vorab = null;
   try { feld.value = entwurf ? localStorage.getItem(entwurf) || '' : ''; } catch { /* nur Komfort */ }
   // Text im Feld: Senden zeigen, Aufnahme sperren; das Feld wächst mit (höchstens etwa 8 Zeilen).
   const pruefe = () => {
@@ -2292,13 +2574,21 @@ function oeffneEingabe({ titel, hinweis = '', kontext = '', platzhalter = '', ma
     feld.style.height = `${Math.min(feld.scrollHeight, 220)}px`;
   };
   feld.oninput = () => { try { if (entwurf) localStorage.setItem(entwurf, feld.value); } catch { /* nur Komfort */ } pruefe(); };
+  // Nach dem Absenden kurz „Wird gesendet …“, dann zu – das Senden läuft im Hintergrund weiter (Ausgang).
   const abschicken = async (posten) => {
     fertigGesendet = true;
-    let gesendet;
     if (kontext) posten.kontext = kontext;
-    try { gesendet = await senden(posten); } catch (f) { fertigGesendet = false; return melde(f.message); }
-    try { if (entwurf) localStorage.removeItem(entwurf); } catch { /* nur Komfort */ }
+    if (hinweisEl) hinweisEl.textContent = tx('Wird gesendet …');
+    if (knopf) knopf.disabled = true;
+    let fehler = null;
+    const sendung = senden(posten).catch((f) => { fehler = f; });
+    // Mindestens kurz sichtbar, höchstens 0,7 s warten – länger läuft es im Hintergrund weiter.
+    await Promise.all([new Promise((r) => setTimeout(r, 450)), Promise.race([sendung, new Promise((r) => setTimeout(r, 700))])]);
+    if (fehler) { fertigGesendet = false; return melde(fehler.message); } // z. B. Ablage voll: Fenster bleibt offen
     d.close();
+    const gesendet = await sendung;
+    if (fehler) return melde(fehler.message);
+    try { if (entwurf) localStorage.removeItem(entwurf); } catch { /* nur Komfort */ }
     melde(gesendet ? tx('Gesendet') : tx('Vorgemerkt – wird bei Verbindung gesendet'));
     if (aktuell?.name === 'verlauf') zeigeAusgang();
   };
@@ -2310,8 +2600,8 @@ function oeffneEingabe({ titel, hinweis = '', kontext = '', platzhalter = '', ma
     lauf = null;
     knopf.classList.remove('laeuft');
     knopf.disabled = true;
-    if (!blob.size || sek < 0.5) { d.close(); return melde(tx('Aufnahme zu kurz')); }
-    await abschicken({ audio: blob });
+    if (!blob.size || sek < 0.5) { stroeme.delete(stromId); d.close(); return melde(tx('Aufnahme zu kurz')); }
+    await abschicken({ audio: blob, client_id: stromId, strom: vorab?.teile || 0 });
   };
   d.onclick = async (ev) => {
     if (ev.target === d) return d.close();
@@ -2329,8 +2619,10 @@ function oeffneEingabe({ titel, hinweis = '', kontext = '', platzhalter = '', ma
     if (lauf) return lauf.stopp();
     startet = true;
     try {
-      lauf = await starteAufnahme({ maxSek, onTick: tick, onEnde: fertig });
-      if (!d.open) return lauf.verwerfen();
+      stromId = neueId();
+      vorab = neuerStrom(stromId);
+      lauf = await starteAufnahme({ maxSek, onTick: tick, onEnde: fertig, onTeil: (t, mime) => vorab.schicke(t, mime) });
+      if (!d.open) { stroeme.delete(stromId); return lauf.verwerfen(); }
       knopf.classList.add('laeuft');
       knopf.setAttribute('aria-label', tx('Aufnahme beenden und senden'));
       feld.disabled = true;
@@ -2340,7 +2632,7 @@ function oeffneEingabe({ titel, hinweis = '', kontext = '', platzhalter = '', ma
     } finally { startet = false; }
   };
   // Schließen ohne Stopp verwirft die laufende Aufnahme; getippter Text bleibt als Entwurf.
-  d.onclose = () => { lauf?.verwerfen(); d.remove(); };
+  d.onclose = () => { if (lauf) { lauf.verwerfen(); stroeme.delete(stromId); } d.remove(); };
   document.body.append(d);
   d.showModal();
   pruefe();
@@ -2923,7 +3215,11 @@ async function zeigeStatus() {
     };
     const joplin = !s.joplin.aktiv ? tx('ausgeschaltet') : s.joplin.fehler ? T`<strong>Fehler:</strong> ${esc(s.joplin.fehler)}` : T`erreichbar${s.joplin.offene_planungen ? T`, ${s.joplin.offene_planungen} Planung(en) noch nicht übertragen` : ''}`;
     const updateKarte = neueVersion ? T`<a class="karte updatekarte" href="/status/update">${updateSymbol}<span><strong>Update ${esc(versionNr(neueVersion))} verfügbar</strong><br><span class="leise">Änderungen ansehen und installieren</span></span></a>` : '';
+    const fehlCode = s.codeanmeldung_fehl;
     seite.innerHTML = T`${statusReiter('status')}<h1>Status</h1>${updateKarte}
+      ${s.schluessel_warnung ? T`<div class="hinweis schlecht">${esc(s.schluessel_warnung)}</div>` : ''}
+      ${fehlCode ? T`<div class="hinweis schlecht">${esc(tx('{0}× Anmeldeversuch mit Wiederherstellungscode fehlgeschlagen (Kontoname {1}), zuletzt {2}', fehlCode.anzahl, (fehlCode.namen || []).join(', '), zeit(fehlCode.zuletzt)))}</div>
+        <div class="leiste"><button class="btn klein" data-a="codefehl-gesehen">Gesehen</button></div>` : ''}
       ${s.fehlgeschlagen ? T`<div class="hinweis schlecht">${s.fehlgeschlagen} Auftrag/Aufträge dauerhaft fehlgeschlagen.</div>` : T('<div class="hinweis gut">Keine fehlgeschlagenen Aufträge.</div>')}
       ${(s.audio_unbekannt || []).length ? T`<h2>Aufnahmen ohne Eintrag <span class="zaehler fehler">${s.audio_unbekannt.length}</span></h2>
         <div class="hinweis schlecht">Im Audio-Ordner liegen Aufnahmen, die die Datenbank nicht kennt – z. B. nach dem Wiederherstellen eines älteren Backups. Importieren legt je Aufnahme einen neuen Eintrag an (Eingang = Zeitpunkt der Datei); er wird neu transkribiert und von der KI ausgewertet. Planungen kommen danach dran: eine Runde ohne Rückfragen, die KI ordnet sie einer Planung zu.</div>
@@ -2976,6 +3272,7 @@ async function zeigeStatus() {
           return laden();
         }
         case 'pruefen': b.disabled = true; await api('/api/status?pruefen=1'); melde(tx('Joplin geprüft')); return laden();
+        case 'codefehl-gesehen': b.disabled = true; await api('/api/admin/codeanmeldung/gesehen', { method: 'POST' }); return laden();
       }
     } catch (f) { b.disabled = false; melde(f.message); }
   };
@@ -2991,7 +3288,7 @@ async function zeigeStatus() {
 
 const KI_ZWECK = { transkription: tx('Transkription'), diktat: tx('KI-Auswertung'), auswertung: tx('KI-Auswertung'), kurztitel: tx('Kurztitel'), recherche: tx('Recherche'), planung: tx('Recherche'),
   bilder: tx('Bild'), zuordnung: tx('Zuordnung'), einsortieren: tx('Einsortieren'), termin: tx('Termin'), trailer: tx('Trailer'), beschreibungen: tx('Beschreibungen'),
-  entscheidung: tx('Entscheidung'), lernlauf: tx('Lernlauf'), beobachtungen: tx('Beobachtungen auswerten'), uebertrag: tx('Übertrag (vor dem Protokoll)') };
+  entscheidung: tx('Entscheidung'), mail_lesen: tx('E-Mail lesen'), mail_pruefung: tx('E-Mail-Prüfung (Entscheidung)'), mail: tx('Sendung erkennen'), sendung_zuordnen: tx('Paket zuordnen'), lernlauf: tx('Lernlauf'), beobachtungen: tx('Beobachtungen auswerten'), uebertrag: tx('Übertrag (vor dem Protokoll)') };
 const kiZweck = (q) => KI_ZWECK[q.zweck] || KI_ZWECK[q.bereich] || q.zweck || q.bereich;
 const ganz = (n) => Math.round(n).toLocaleString(LOCALE);
 // „OpenAI · gpt-x · 4.210 ein / 380 aus · 2 Suchen · 0,023 $“ – nur was bekannt ist und nicht 0.
@@ -4285,7 +4582,7 @@ async function zeigeErsteinrichtung() {
 // Ersteinrichtung mit Backup: Datei hochladen, dann die Wiederherstellungscodes der Nutzer (und ggf. den Code des
 // Systemschlüssels) eingeben; der Server prüft sie, legt die Schlüssel ab und spielt das Backup ein.
 function einrichtungMitBackup(weg, code) {
-  weg.innerHTML = T`<p class="leise">Eine unveränderte Backup-Datei (pebble-….tar.gz) dieses Programms. Daten, Einstellungen und Passkeys kommen zurück; mit den Wiederherstellungscodes öffnen sich die Daten der Nutzer gleich mit.</p>
+  weg.innerHTML = T`<p class="leise">Eine unveränderte Backup-Datei (pebble-….tar.gz) dieses Programms. Daten, Einstellungen und Passkeys kommen zurück; danach fragt die Seite nur den Code des Systemschlüssels ab.</p>
     <form class="einstellungen" id="ebackup" novalidate><label for="ebdatei">Backup-Datei</label>
       <input type="file" id="ebdatei" accept=".tar.gz,.gz,application/gzip" required>
       <p class="leise" id="ebstand" aria-live="polite"></p>
@@ -4318,32 +4615,44 @@ function einrichtungMitBackup(weg, code) {
     x.onerror = () => { stand.textContent = tx('Upload abgebrochen'); knopf.disabled = feld.disabled = false; };
     x.send(f);
   };
+  // Nur der Code des Systemschlüssels; die Adresse entscheidet, ob die Passkeys weiter gelten.
   const zeigeCodes = (b) => {
     const box = document.getElementById('ebcodes');
-    const sysNutzer = b.system?.art === 'nutzer' ? b.nutzer.find((u) => u.id === b.system.uid) : null;
+    const gebunden = b.system?.art === 'nutzer';
+    const alt = b.adresse ? `https://${b.adresse}` : '';
+    const vorbelegt = location.protocol === 'https:' ? location.origin : alt;
     box.innerHTML = T`<div class="hinweis gut">Backup geprüft: ${esc(b.name)}</div>
-      <form class="einstellungen" id="ebrest" novalidate><h2>Wiederherstellungscodes</h2>
-      <p class="leise">Je Nutzer sein Code. Wer keinen eingibt, öffnet seine Daten später nach der Anmeldung damit.${sysNutzer ? T` Der Code von ${esc(sysNutzer.name)} stellt auch den Systemschlüssel wieder her (API-Schlüssel, Benachrichtigungen).` : ''}</p>
-      ${b.nutzer.map((u) => T`<label for="ebc-${u.id}">${esc(u.name || tx('Nutzer {0}', u.id))} <span class="badge neutral">${esc(tx(ROLLE[u.rolle] || u.rolle))}</span></label>
-        <input id="ebc-${u.id}" data-uid="${u.id}" autocomplete="off" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX">`).join('')}
-      ${b.system?.art === 'code' ? T`<label for="ebsys">Code des Systemschlüssels</label><input id="ebsys" autocomplete="off" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX">` : ''}
-      <h2>Adresse</h2><label for="ebadr">Öffentliche Adresse dieses Servers</label><input id="ebadr" inputmode="url" placeholder="https://name.domain" value="${location.protocol === 'https:' ? esc(location.origin) : ''}">
-      <p class="leise hilfe">Leer = die Adresse aus dem Backup. Bei einer neuen Adresse legen alle Nutzer neue Passkeys an: der Admin mit seinem Wiederherstellungscode auf der Anmeldeseite, die anderen lädt er danach neu ein.</p>
+      <form class="einstellungen" id="ebrest" novalidate><h2>Systemschlüssel</h2>
+      <label for="ebsys">${gebunden ? esc(tx('Wiederherstellungscode von {0}', b.system.name || tx('Admin'))) : esc(tx('Code des Systemschlüssels'))}</label>
+      <input id="ebsys" autocomplete="off" spellcheck="false" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX" required>${codeDatum(b.system?.code_seit)}
+      <p class="leise hilfe">${esc(gebunden ? tx('Der Systemschlüssel ist an diesen Code gebunden: er öffnet auch die Daten von {0}.', b.system.name || tx('Admin')) : tx('Alle Nutzer öffnen ihre Daten danach mit dem eigenen Wiederherstellungscode.'))}</p>
+      <h2>Adresse</h2><label for="ebadr">Öffentliche Adresse dieses Servers</label><input id="ebadr" inputmode="url" placeholder="https://name.domain" value="${esc(vorbelegt)}">
+      <div id="ebadrhinweis"></div>
       <div class="leiste"><button class="btn haupt" type="submit">Backup einspielen</button></div></form><div id="ebende"></div>`;
+    const adr = document.getElementById('ebadr'), adrHinweis = document.getElementById('ebadrhinweis');
+    const host = () => { try { return new URL(adr.value.trim() || alt).host; } catch { return ''; } };
+    const gleich = () => !!b.adresse && host() === b.adresse;
+    const zeigeAdresse = () => {
+      adrHinweis.innerHTML = !b.adresse ? T`<p class="leise hilfe">${esc(tx('Das Backup nennt keine Adresse.'))}</p>`
+        : gleich() ? T`<div class="hinweis gut">${esc(tx('Gleiche Adresse wie im Backup ({0}): Passkeys gelten weiter, alle melden sich normal an und geben danach ihren Wiederherstellungscode ein.', b.adresse))}</div>`
+        : T`<div class="hinweis warn">${esc(tx('Neue Adresse (Backup: {0}): Passkeys gelten nicht mehr. Ein Admin meldet sich mit Kontoname und Wiederherstellungscode an, legt einen neuen Passkey an und lädt die anderen neu ein.', b.adresse))}</div>`;
+    };
+    adr.oninput = zeigeAdresse;
+    zeigeAdresse();
     const rf = document.getElementById('ebrest');
     rf.onsubmit = async (ev) => {
       ev.preventDefault();
-      const codes = {};
-      rf.querySelectorAll('[data-uid]').forEach((i) => { if (i.value.trim()) codes[i.dataset.uid] = i.value.trim(); });
+      const sys = document.getElementById('ebsys').value.trim();
+      if (!sys) { melde(tx('Bitte den Code eingeben')); document.getElementById('ebsys').focus(); return; }
       const k = rf.querySelector('[type=submit]');
       k.disabled = true;
       try {
-        const r = await api('/api/ersteinrichtung/backup/wiederherstellen', { method: 'POST', body: { code, name: b.name, codes, systemcode: document.getElementById('ebsys')?.value.trim() || '', adresse: document.getElementById('ebadr').value.trim() } });
+        const r = await api('/api/ersteinrichtung/backup/wiederherstellen', { method: 'POST', body: { code, name: b.name, systemcode: sys, adresse: adr.value.trim() } });
         rf.hidden = true;
         const ende = document.getElementById('ebende');
         ende.innerHTML = T`<div class="hinweis gut">Backup wird eingespielt${r.system ? tx(' (mit Systemschlüssel)') : ''}. Der Dienst startet neu …</div>`;
         const da = await warteAufNeustart();
-        ende.innerHTML = da ? T`<div class="hinweis gut">Fertig. Unter der öffentlichen Adresse anmelden – bei gleicher Adresse mit dem Passkey von vorher, bei neuer als Admin mit dem Wiederherstellungscode.</div><div class="leiste"><a class="btn haupt" href="/anmelden" target="_self">Zur Anmeldung</a></div>`
+        ende.innerHTML = da ? T`<div class="hinweis gut">${esc(gleich() ? tx('Fertig. Mit dem Passkey von vorher anmelden und danach den eigenen Wiederherstellungscode eingeben.') : tx('Fertig. Als Admin auf der Anmeldeseite mit Kontoname und Wiederherstellungscode anmelden, neuen Passkey anlegen, dann die anderen neu einladen.'))}</div><div class="leiste"><a class="btn haupt" href="/anmelden" target="_self">Zur Anmeldung</a></div>`
           : T`<div class="hinweis warn">Das Einspielen dauert länger (z. B. weil die Version aus dem Backup geladen wird). In einer Minute neu laden.</div><div class="leiste"><a class="btn haupt" href="/anmelden" target="_self">Zur Anmeldung</a></div>`;
       } catch (f) {
         k.disabled = false;
@@ -4361,7 +4670,7 @@ const statusReiter = (aktiv) => T`<nav class="btn-group unter reiter4" aria-labe
 
 // Reiter der Benutzereinstellungen (Buttongruppe wie unter Status).
 const kontoReiter = (aktiv) => T`<nav class="btn-group unter reiter4" aria-label="${esc(tx('Benutzer'))}">${[['konto', '/konto', tx('Übersicht')], ['pebble', '/pebble', tx('Pebble-App')],
-  ['benachrichtigungen', '/konto/benachrichtigungen', tx('Push')], ['kalender', '/konto/kalender', tx('Kalender')], ['darstellung', '/konto/theme', tx('Theme')]]
+  ['benachrichtigungen', '/konto/benachrichtigungen', tx('Push')], ['kalender', '/konto/kalender', tx('Kalender')], ['email', '/konto/email', tx('E-Mail')], ['darstellung', '/konto/theme', tx('Theme')]]
   .map(([n, href, text]) => T`<a class="btn${n === aktiv ? ' aktiv' : ''}" href="${href}"${n === aktiv ? ' aria-current="page"' : ''}>${text}</a>`).join('')}</nav>`;
 
 // Konfiguration: je Wert „?“ (Erklärung darunter ein-/ausklappen) und ✎ (eigene Bearbeitungsseite für diesen Wert).
@@ -4389,7 +4698,7 @@ async function zeigeEinstellungen() {
   const d = await ladeEinstellungen();
   if (aktuell?.name !== 'einstellungen') return;
   // Joplin-Zugang wird unter Status → Joplin eingerichtet; hier steht nur der Schalter.
-  d.felder = d.felder.filter((f) => (f.gruppe !== 'Joplin' || f.key === 'JOPLIN_ENABLED') && f.gruppe !== 'Benachrichtigungen' && f.gruppe !== 'Statistik' && !Object.values(KI_GRUPPEN).includes(f.gruppe));
+  d.felder = d.felder.filter((f) => (f.gruppe !== 'Joplin' || f.key === 'JOPLIN_ENABLED') && f.gruppe !== 'Benachrichtigungen' && f.gruppe !== 'Statistik' && f.gruppe !== 'E-Mail' && !Object.values(KI_GRUPPEN).includes(f.gruppe));
   const gruppen = [...new Set(d.felder.map((f) => f.gruppe))];
   const wert = (f) => (f.art === 'multi' ? esc(f.wert === 'keine' ? tx('keine') : (f.wert || '').split(',').map((c) => wahlText(f, c)).join(', ')) : f.art === 'secret' ? (f.gesperrt ? tx('aus der Umgebung') : f.gesetzt ? tx('gesetzt') : T('<span class="leise">leer</span>')) : f.wert ? esc(f.key === 'WHISPER_MODEL' ? d.whisper?.modelle.find((m) => m.id === f.wert)?.name || f.wert : f.art === 'choice' ? wahlText(f, f.wert) : f.wert) : T('<span class="leise">leer</span>'));
   const zeile = (f) => T`<div class="konfzeile">
@@ -4420,6 +4729,7 @@ async function zeigeEinstellungen() {
 const KI_SEITEN = {
   transkription: { bereich: 'transkription', gruppe: 'Transkription', titel: 'Transkription', text: 'Wandelt Aufnahmen in Text um.' },
   kurztitel: { bereich: 'kurztitel', titel: 'Kurztitel', text: 'Kurztitel, Zuordnung zu Planungen, Termine, Beschreibungen der Listen. Ein kleines Modell reicht.' },
+  mail: { bereich: 'mail', titel: 'E-Mail lesen', text: 'Liest Mails aus dem Postfach und gibt nur die Fakten als Text weiter (ohne HTML), markiert verdächtige Stellen. Ein günstiges Modell reicht; ohne Eintrag das Modell von Kurztitel.' },
   auswertung: { bereich: 'auswertung', titel: 'Auswertung & Sortierung', text: 'Notizen auswerten, in Gruppen und Listen einsortieren, Lernlauf. Braucht strukturierte Ausgabe (JSON-Schema).' },
   webrecherche: { bereich: 'recherche', gruppe: 'Webrecherche', titel: 'Webrecherche', text: 'Planungen mit Antwort und Trailer-Suche.' },
   bilder: { bereich: 'bilder', titel: 'Bilder', text: 'Erklärende Bilder zu Notizen und Planungen. Ohne Eintrag erzeugt die KI keine Bilder.' },
@@ -4452,6 +4762,7 @@ async function zeigeKI() {
     const name = erster && (z ? z.name : tx(KI_SONDER[erster.zugang] || erster.zugang));
     return T`<a class="karte kibereich" href="/status/ki/${seiteName}"><span class="kibereichtext"><strong>${esc(tx(s.titel))}</strong>
       ${erster ? T`<span><span class="kimarke">${esc(name)}</span> ${esc(erster.modell || '')}${liste.length > 1 ? T` <span class="leise">${tx('+{0} weitere', liste.length - 1)}</span>` : ''}</span>`
+        : s.bereich === 'mail' ? T`<span class="leise">${tx('wie Kurztitel')}</span>`
         : T`<span class="${['bilder', 'entscheidung'].includes(s.bereich) ? 'leise' : 'schlecht'}">${['bilder', 'entscheidung'].includes(s.bereich) ? tx('Aus') : tx('Kein Anbieter')}</span>`}
       <span class="leise">${esc(tx(s.text))}</span></span><span class="kipfeil" aria-hidden="true">›</span></a>`;
   };
@@ -4694,34 +5005,59 @@ function kiVorgabe(d, bereich) {
   const s = kiStreuen(kiKatalog(d, bereich), 5);
   return s.length ? s[Math.floor(s.length / 2)].id : '';
 }
+// Vorschlag der Wochenprüfung für diesen Eintrag (Server: modellvorlage.go), ohne verworfene und ohne das gewählte Modell.
+const kiVorschlag = (d, e) => (d.modell_vorschlaege || []).find((v) => v.eintrag === e.id && v.modell !== e.modell && v.modell !== e.vorschlag_verworfen);
+const KI_VORSCHLAG_GRUND = { fehlt: 'Das gewählte Modell gibt es bei OpenRouter nicht mehr.', passt_nicht: 'Das gewählte Modell erfüllt die Vorlage nicht mehr.', besser: 'Passt zur Vorlage und ist besser bewertet.' };
+function kiVorschlagHinweis(d, e) {
+  const v = kiVorschlag(d, e);
+  if (!v) return '';
+  return T`<div class="hinweis warn kivorschlag"><p><span class="badge in_arbeit">${tx('Vorschlag')}</span> <strong>${esc(v.name)}</strong> – ${esc(tx(KI_VORSCHLAG_GRUND[v.grund] || ''))}</p>
+    <div class="leiste"><button type="button" class="btn haupt klein" data-ki-uebernehmen="1">${tx('Übernehmen')}</button><button type="button" class="btn klein" data-ki-verwerfen="1">${tx('Verwerfen')}</button></div></div>`;
+}
 function kiAuswahl(d, bereich, e, suche) {
   return T`<fieldset class="kiauswahl"><legend class="feldname">${tx('Modellwahl')}</legend>
+    ${kiVorschlagHinweis(d, e)}
     <label class="schalter"><input type="checkbox" data-datenschutz="1"${e.datenschutz ? ' checked' : ''}> ${tx('Datenschutz: nur Anbieter ohne Datenspeicherung')}</label>
     ${d.openrouter_katalog ? T`<div class="kisuchzeile"><input type="search" data-ki-suche="1" value="${esc(e.suche || '')}" placeholder="${esc(tx('Modell suchen …'))}" aria-label="${esc(tx('Modell suchen'))}" autocomplete="off" spellcheck="false">
-      ${kiFilterKennzahlen(d, bereich).length ? T`<button type="button" class="btn kifilterknopf${kiFilterAktiv(e) ? ' aktiv' : ''}" data-ki-filter="1" aria-expanded="${e.filterOffen ? 'true' : 'false'}" aria-controls="ke-filter" aria-label="${esc(tx('Filter'))}" title="${esc(tx('Filter'))}">${KI_FILTER_ICON}${kiFilterAktiv(e) ? T`<span class="kifilterzahl">${kiFilterAktiv(e)}</span>` : ''}</button>` : ''}</div>
+      ${T`<button type="button" class="btn kifilterknopf${kiFilterAktiv(e) ? ' aktiv' : ''}" data-ki-filter="1" aria-expanded="${e.filterOffen ? 'true' : 'false'}" aria-controls="ke-filter" aria-label="${esc(tx('Filter'))}" title="${esc(tx('Filter'))}">${KI_FILTER_ICON}${kiFilterAktiv(e) ? T`<span class="kifilterzahl">${kiFilterAktiv(e)}</span>` : ''}</button>`}</div>
       ${e.filterOffen ? kiFilterFeld(d, bereich, e) : ''}` : ''}
     <div class="kiauswahlliste">${kiAuswahlListe(d, bereich, e)}</div></fieldset>`;
 }
-// Filter der Modellwahl: je Kennzahl des Bereichs ein Schieber „mindestens n von 5 Punkten“ (0 = alle); Modelle ohne
-// gemessenen Wert fallen bei gesetztem Schieber heraus. Nur auf der Seite, wird nicht gespeichert.
+// Filter der Modellwahl: je Kennzahl des Bereichs ein Schieber „mindestens n von 5 Punkten“ (0 = alle; Modelle ohne
+// gemessenen Wert fallen bei gesetztem Schieber heraus), dazu Preisstufe „höchstens n von 3“. Als Vorlage gespeichert
+// prüft der Server ihn wöchentlich und schlägt ein besser passendes Modell vor (modellvorlage.go, gleiche Rechnung).
 const kiFilterKennzahlen = (d, bereich) => (d.modell_analyse && KI_BEWERTUNG[bereich] ? KI_BEWERTUNG[bereich][1].filter((k) => kiRang(d, bereich, k).length) : []);
-const kiFilterAktiv = (e) => Object.values(e.filter || {}).filter((n) => n > 0).length;
+const kiFilterAktiv = (e) => Object.values(e.filter || {}).filter((n) => n > 0).length + (e.preis_max > 0 ? 1 : 0);
+// Preisstufe 1–3 nach Preisrang unter den Modellen zur Auswahl (0 = nicht im Katalog oder nur eines).
+function kiPreisStufe(d, bereich, id) {
+  const liste = kiKatalog(d, bereich, id), k = liste.findIndex((m) => m.id === id);
+  return k < 0 || liste.length < 2 ? 0 : Math.min(KI_STUFEN.length, Math.floor((k * KI_STUFEN.length) / liste.length) + 1);
+}
 // Passt ein Modell zu Datenschutz, Filtern und Suchwörtern?
 function kiPasst(d, bereich, e, mitSuche) {
   const woerter = mitSuche ? (e.suche || '').toLowerCase().split(/\s+/).filter(Boolean) : [];
   const filter = Object.entries(e.filter || {}).filter(([, n]) => n > 0);
   return (m) => (!e.datenschutz || m.zdr)
+    && (!(e.preis_max > 0) || kiPreisStufe(d, bereich, m.id) <= e.preis_max)
     && filter.every(([k, n]) => { const v = kiWerte(d, bereich, m.id)?.[k]; return v != null && kiStufe(d, bereich, k, v) >= n; })
     && woerter.every((w) => T`${m.name} ${m.id}`.toLowerCase().includes(w));
 }
 const kiFilterTreffer = (d, bereich, e) => tx('{0} Modelle passen', kiKatalog(d, bereich, e.modell).filter(kiPasst(d, bereich, e, true)).length);
 const kiFilterWert = (n) => (n > 0 ? tx('mind. {0} von 5', n) : tx('alle'));
+const kiPreisWert = (n) => (n > 0 ? tx('höchstens {0} von 3', n) : tx('alle'));
 function kiFilterFeld(d, bereich, e) {
   return T`<div class="kifilter" id="ke-filter">
     ${kiFilterKennzahlen(d, bereich).map((k) => { const n = e.filter?.[k] || 0; return T`<div class="kifilterzeile">
       <label for="ke-min-${k}"><span class="kipunkteicon">${KI_KENNZAHLEN[k].icon}</span>${tx(KI_KENNZAHLEN[k].name)}</label>
       <input type="range" id="ke-min-${k}" data-ki-min="${k}" min="0" max="5" step="1" value="${n}" aria-valuetext="${esc(kiFilterWert(n))}">
       <output for="ke-min-${k}" data-ki-min-wert="${k}">${kiFilterWert(n)}</output></div>`; }).join('')}
+    <div class="kifilterzeile"><label for="ke-preis"><span class="kipunkteicon kistufe"><b>$</b></span>${tx('Preis')}</label>
+      <input type="range" id="ke-preis" data-ki-preis="1" min="0" max="3" step="1" value="${e.preis_max || 0}" aria-valuetext="${esc(kiPreisWert(e.preis_max || 0))}">
+      <output for="ke-preis" data-ki-preis-wert="1">${kiPreisWert(e.preis_max || 0)}</output></div>
+    ${d.modell_analyse ? '' : T`<p class="leise hilfe">${tx('Filter nach Bewertungen nur mit anonymer Statistik (Einstellungen → Statistik).')}</p>`}
+    <label class="schalter"><input type="checkbox" data-ki-vorlage="1"${e.vorlageAn ? ' checked' : ''}> ${tx('Als Vorlage speichern: wöchentlich prüfen und ein besser passendes Modell melden')}</label>
+    ${e.vorlageAn ? T`<p class="leise hilfe">${d.vorlagen_geprueft ? tx('Zuletzt geprüft am {0}.', new Date(d.vorlagen_geprueft).toLocaleDateString(LOCALE)) : tx('Noch nicht geprüft.')}
+      <button type="button" class="btn klein" data-ki-pruefen="1">${tx('Jetzt prüfen')}</button></p>` : ''}
     <div class="kifilterfuss"><strong class="kifiltertreffer" aria-live="polite">${kiFilterTreffer(d, bereich, e)}</strong>
       <button type="button" class="btn" data-ki-filter-weg="1"${kiFilterAktiv(e) ? '' : ' disabled'}>${tx('Zurücksetzen')}</button></div></div>`;
 }
@@ -4729,8 +5065,7 @@ function kiAuswahlListe(d, bereich, e) {
   const kat = d.openrouter_katalog;
   if (!kat) return T`<p class="hinweis warn">${tx('Modelle von OpenRouter noch nicht geladen – unter Anbieter „Prüfen“.')}</p>`;
   const alle = kiKatalog(d, bereich, e.modell);
-  const rang = new Map(alle.map((m, k) => [m.id, k]));
-  const stufe = (m) => (alle.length > 1 ? KI_STUFEN[Math.min(KI_STUFEN.length - 1, Math.floor((rang.get(m.id) * KI_STUFEN.length) / alle.length))] : '');
+  const stufe = (m) => KI_STUFEN[kiPreisStufe(d, bereich, m.id) - 1] || '';
   const kontext = (n) => (n >= 1e6 ? tx('{0} Mio. Tokens Kontext', (n / 1e6).toLocaleString(LOCALE, { maximumFractionDigits: 1 })) : tx('{0} Tsd. Tokens Kontext', Math.round(n / 1000)));
   const passend = alle.filter(kiPasst(d, bereich, e, false));
   const woerter = (e.suche || '').toLowerCase().split(/\s+/).filter(Boolean);
@@ -4775,7 +5110,7 @@ const KI_KENNZAHLEN = {
     icon: KI_ICON('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>') },
 };
 const KI_BEWERTUNG = {
-  kurztitel: ['text', ['intelligenz', 'token_je_s', 'erste_antwort_s']], auswertung: ['text', ['intelligenz', 'token_je_s', 'erste_antwort_s']],
+  kurztitel: ['text', ['intelligenz', 'token_je_s', 'erste_antwort_s']], mail: ['text', ['intelligenz', 'token_je_s', 'erste_antwort_s']], auswertung: ['text', ['intelligenz', 'token_je_s', 'erste_antwort_s']],
   recherche: ['text', ['intelligenz', 'token_je_s', 'erste_antwort_s']], entscheidung: ['entscheidung', ['entscheidung_index', 'zeit_je_aufgabe_s']],
   bilder: ['bild', ['elo']], transkription: ['transkription', ['wer_index']],
 };
@@ -4875,6 +5210,8 @@ async function zeigeKIEintrag(seiteName, zugangId) {
   const alt = alle.find((x) => x.zugang === zugangId);
   if (!alt) { seite.innerHTML = T`${statusReiter('ki')}<div class="hinweis schlecht">${tx('Unbekannter Eintrag.')}</div><div class="leiste"><a class="btn" href="${zurueck}">Zurück</a></div>`; return; }
   const e = { ...alt, websuche: [...(alt.websuche || [])] };
+  // Gespeicherte Vorlage füllt den Filter vor.
+  if (e.vorlage) { e.filter = { ...(e.vorlage.filter || {}) }; e.preis_max = e.vorlage.preis_max || 0; e.vorlageAn = true; e.filterOffen = true; }
   const art = kiArt(d, d.zugaenge.find((x) => x.id === e.zugang));
   // Feste Auswahl ohne passendes Modell: Vorgabe des Bereichs samt Preisen.
   const auswahl = art?.modelle?.[bereich];
@@ -4906,6 +5243,7 @@ async function zeigeKIEintrag(seiteName, zugangId) {
     if (t.dataset.suche) { e.websuche = [...(e.websuche.includes('anbieter') ? ['anbieter'] : []), ...[...form.querySelectorAll('[data-suche]:checked')].map((c) => c.dataset.suche)]; male(); }
     else if (t.dataset.auswahl) { e.modell = t.dataset.auswahl; male(); }
     else if (t.dataset.datenschutz) { e.datenschutz = t.checked; male(); }
+    else if (t.dataset.kiVorlage) { e.vorlageAn = t.checked; male(); }
   });
   // Suche und Filter der Modellwahl: nur Liste und Trefferzahl neu malen (Fokus bleibt), offline in den geladenen Daten.
   const neuListe = () => {
@@ -4925,6 +5263,14 @@ async function zeigeKIEintrag(seiteName, zugangId) {
       neuListe();
       return;
     }
+    if (t.dataset.kiPreis) {
+      e.preis_max = Number(t.value);
+      const w = form.querySelector('[data-ki-preis-wert]');
+      if (w) w.textContent = kiPreisWert(e.preis_max);
+      t.setAttribute('aria-valuetext', kiPreisWert(e.preis_max));
+      neuListe();
+      return;
+    }
     if (!t.dataset.kiSuche) return;
     e.suche = t.value;
     const l = neuListe();
@@ -4933,7 +5279,22 @@ async function zeigeKIEintrag(seiteName, zugangId) {
   });
   form.addEventListener('click', async (ev) => {
     if (ev.target.closest('[data-ki-filter]')) { e.filterOffen = !e.filterOffen; male(); form.querySelector('[data-ki-filter]')?.focus(); return; }
-    if (ev.target.closest('[data-ki-filter-weg]')) { e.filter = {}; male(); return; }
+    if (ev.target.closest('[data-ki-filter-weg]')) { e.filter = {}; e.preis_max = 0; male(); return; }
+    // Vorschlag: Übernehmen wählt das Modell, Verwerfen merkt es sich – beides speichert gleich.
+    const v = kiVorschlag(d, e);
+    if (v && ev.target.closest('[data-ki-uebernehmen]')) { e.modell = v.modell; delete e.vorschlag_verworfen; form.requestSubmit(); return; }
+    if (v && ev.target.closest('[data-ki-verwerfen]')) { e.vorschlag_verworfen = v.modell; form.requestSubmit(); return; }
+    const p = ev.target.closest('[data-ki-pruefen]');
+    if (p) {
+      p.disabled = true;
+      try {
+        d.modell_vorschlaege = (await api('/api/ki/vorlagen-pruefen', { method: 'POST' })).vorschlaege;
+        d.vorlagen_geprueft = new Date().toISOString();
+        melde(kiVorschlag(d, e) ? tx('Geprüft – ein Vorschlag liegt vor') : tx('Geprüft – kein besseres Modell'));
+        male();
+      } catch (f) { p.disabled = false; melde(f.message); }
+      return;
+    }
     const b = ev.target.closest('[data-whisper-loeschen]');
     if (!b || !confirm(tx('Modell {0} löschen? Es lässt sich später wieder laden.', b.dataset.whisperLoeschen))) return;
     b.disabled = true;
@@ -4949,7 +5310,10 @@ async function zeigeKIEintrag(seiteName, zugangId) {
     fehler.hidden = true;
     knopf.disabled = true;
     try {
-      const { suche: _, filter: _f, filterOffen: _o, ...eintrag } = e;
+      const { suche: _, filter: _f, filterOffen: _o, preis_max: _p, vorlageAn: _v, vorlage: _alt, ...eintrag } = e;
+      // Vorlage: nur gesetzte Schieber; ohne Schieber oder abgeschaltet keine Vorlage.
+      const min = Object.fromEntries(Object.entries(e.filter || {}).filter(([, n]) => n > 0));
+      if (e.vorlageAn && kiFilterAktiv(e)) eintrag.vorlage = { ...(Object.keys(min).length ? { filter: min } : {}), ...(e.preis_max > 0 ? { preis_max: e.preis_max } : {}) };
       await kiSpeichereBereich(d, bereich, kiZuSpeichern(alle.map((x) => (x.id === e.id ? { ...eintrag, neu: false } : x))), whisper ? einstellungsWerte(form) : {});
       geheZu(zurueck, true);
     } catch (f) {
@@ -5039,7 +5403,7 @@ async function zeigeKIBereich(seiteName) {
     const whisperName = e.zugang === 'whisper' && (d.whisper?.modelle.find((m) => m.id === d.felder.find((x) => x.key === 'WHISPER_MODEL')?.wert)?.name);
     const info = [whisperName || e.modell || (e.neu && KI_SONDER[e.zugang] === undefined ? tx('nicht eingerichtet') : ''), kiArt(d, z)?.oauth === 'openrouter' && e.modell && kiBewertungText(d, s.bereich, e.modell), !e.neu && kiCloud(d, z) && T`${kiUSD(d.verbrauch[e.id])}${e.limit_monat ? T` ${tx('von')} ${kiUSD(e.limit_monat)}` : ''} ${tx('im Monat')}`].filter(Boolean).join(' · ');
     return T`<li class="kireihezeile${nr ? '' : ' kiaus'}" data-i="${i}" tabindex="0" aria-label="${esc(tx('{0} – Enter öffnet, Pfeil hoch/runter verschiebt', kiEintragName(d, e)))}">
-      <span class="kigriff" aria-hidden="true">⠿</span><span class="kireihetext"><span class="kizeilename">${nr ? `${nr}. ` : ''}${esc(kiEintragName(d, e))}${voll ? T` <span class="badge fehler">${tx('Limit erreicht')}</span>` : ''}</span><span class="leise">${esc(info)}</span></span>
+      <span class="kigriff" aria-hidden="true">⠿</span><span class="kireihetext"><span class="kizeilename">${nr ? `${nr}. ` : ''}${esc(kiEintragName(d, e))}${voll ? T` <span class="badge fehler">${tx('Limit erreicht')}</span>` : ''}${kiVorschlag(d, e) ? T` <span class="badge in_arbeit">${tx('Vorschlag')}</span>` : ''}</span><span class="leise">${esc(info)}</span></span>
       <span class="kizeilestift" aria-hidden="true">${STIFT}</span></li>`;
   };
   const maleReihe = () => {
@@ -5253,7 +5617,7 @@ async function zeigeBenachrichtigungen() {
     if (aktuell?.name !== 'benachrichtigungen') return;
     const abo = await pushAbo().catch(() => null);
     const pushDa = 'PushManager' in window;
-    const kanaele = d.felder.filter((f) => f.gruppe === 'Benachrichtigungen' && (f.key !== 'NOTIFY_UPDATES' || istAdmin()));
+    const kanaele = d.felder.filter((f) => f.gruppe === 'Benachrichtigungen' && (!['NOTIFY_UPDATES', 'NOTIFY_MODELS'].includes(f.key) || istAdmin()));
     const geraet = !pushDa ? T('<p class="leise">Dieser Browser unterstützt keine Benachrichtigungen. Auf dem iPhone die App erst zum Home-Bildschirm hinzufügen.</p>')
       : T`<p>${abo ? tx('Auf diesem Gerät eingeschaltet.') : tx('Auf diesem Gerät ausgeschaltet.')} <span class="leise">Geräte mit Benachrichtigung: ${k.abos}</span></p>
         <div class="leiste">${abo ? T('<button class="btn" type="button" data-a="push-aus">Ausschalten</button><button class="btn" type="button" data-a="push-test">Test senden</button>') : T('<button class="btn haupt" type="button" data-a="push-an">Einschalten</button>')}</div>`;
@@ -5304,6 +5668,134 @@ async function zeigeBenachrichtigungen() {
 }
 
 // Kalender-Abo: geheimer iCal-Link mit Anleitung für Google, Apple und Outlook.
+// Benutzer › E-Mail: eigenes Postfach. Verbindung im Fenster, darunter die erlaubten Absender (je Zeile ein Fenster).
+const MAIL_EMPFANG = ['MAIL_IMAP_HOST', 'MAIL_IMAP_PORT', 'MAIL_USER', 'MAIL_PASSWORD', 'MAIL_FOLDER', 'MAIL_INTERVAL_MINUTES', 'MAIL_SINCE_DAYS'];
+const MAIL_VERSAND = ['MAIL_SMTP_HOST', 'MAIL_SMTP_PORT', 'MAIL_SMTP_USER', 'MAIL_SMTP_PASSWORD', 'MAIL_FROM'];
+const MAIL_ZAHLEN = ['MAIL_IMAP_PORT', 'MAIL_SMTP_PORT', 'MAIL_INTERVAL_MINUTES', 'MAIL_SINCE_DAYS'];
+// Ergebnis von POST /api/mail/pruefen als Hinweise (Empfang, Versand).
+const mailPruefungHtml = (r) => [[tx('Empfang (IMAP)'), r.imap], [tx('Versand (SMTP)'), r.smtp]].filter(([, x]) => x)
+  .map(([n, x]) => T`<div class="hinweis ${x.ok ? 'gut' : 'schlecht'} klein"><strong>${esc(n)}:</strong> ${esc(x.ok ? (x.nachrichten != null ? tx('in Ordnung, {0} Nachrichten im Ordner', x.nachrichten) : tx('in Ordnung')) : x.fehler)}</div>`).join('');
+async function zeigeEmail() {
+  seite.innerHTML = T`${kontoReiter('email')}<p class="leer">${esc(tx('Lädt …'))}</p>`;
+  let f = {}, st = null, pruefung = '';
+  const absender = () => (f.MAIL_SENDERS?.wert || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const male = () => {
+    if (aktuell?.name !== 'email') return;
+    const w = (k) => f[k]?.wert || f[k]?.vorgabe || '';
+    const zeile = (name, wert) => T`<div class="konfzeile ohnehilfe"><span class="konfname">${esc(name)}</span><span></span><span class="konfwert umbruch">${wert || T('<span class="leise">leer</span>')}</span></div>`;
+    const liste = absender();
+    seite.innerHTML = T`${kontoReiter('email')}<h1>E-Mail-Postfach</h1>
+      <p class="leise">Mails werden Notizen, Paketmails Sendungen; Folgemails hängen an ihrer Sendung. Gelesen wird nur, Mails bleiben unverändert.</p>
+      <h2>Verbindung</h2>
+      <div class="karte konfliste">${zeile(tx('IMAP-Server'), w('MAIL_IMAP_HOST') ? esc(`${w('MAIL_IMAP_HOST')}:${w('MAIL_IMAP_PORT') || 993}`) : '')}${zeile(tx('IMAP-Benutzer'), esc(w('MAIL_USER')))}
+        ${zeile(tx('IMAP-Passwort'), f.MAIL_PASSWORD?.gesetzt ? esc(tx('gesetzt')) : '')}${zeile(tx('Ordner'), esc(w('MAIL_FOLDER')))}
+        ${zeile(tx('Abruf'), esc(Number(w('MAIL_INTERVAL_MINUTES')) > 0 ? tx('alle {0} min', w('MAIL_INTERVAL_MINUTES')) : tx('nur von Hand')))}${zeile(tx('Erster Abruf'), esc(tx('{0} Tage zurück', w('MAIL_SINCE_DAYS') || 30)))}
+        ${zeile(tx('SMTP-Server'), w('MAIL_SMTP_HOST') ? esc(`${w('MAIL_SMTP_HOST')}:${w('MAIL_SMTP_PORT') || 587}`) : '')}${w('MAIL_SMTP_HOST') ? zeile(tx('Absenderadresse'), esc(w('MAIL_FROM') || w('MAIL_SMTP_USER') || w('MAIL_USER'))) : ''}</div>
+      ${st?.zeit ? T`<p class="leise klein">${esc(tx('Postfach zuletzt gelesen {0} · {1} neu · {2} Mails übernommen', kartenZeit(st.zeit), st.neu, st.mails))}</p>` : ''}
+      ${st?.fehler ? T`<div class="hinweis schlecht klein">${esc(st.fehler)}</div>` : ''}
+      ${pruefung}
+      <div class="leiste"><button class="btn haupt" data-a="verbindung">Verbindung bearbeiten</button>${st?.eingerichtet ? T`<button class="btn" data-a="pruefen">Verbindung prüfen</button><button class="btn" data-a="lesen">Jetzt lesen</button>` : ''}</div>
+      <h2>Erlaubte Absender</h2>
+      <p class="leise">Adresse (info@dhl.de) oder Domain (amazon.de, gilt auch für Subdomains). Steht hier etwas, werden Mails anderer Absender übersprungen.</p>
+      ${liste.length ? T`<div class="karte kizeilen">${liste.map((a, i) => T`<button type="button" class="kizeile" data-absender="${i}"><span class="kizeilename">${esc(a)}</span><span class="leise">${a.includes('@') ? tx('Adresse') : tx('Domain')}</span><span class="kizeilestift" aria-hidden="true">${STIFT}</span></button>`).join('')}</div>` : T`<p class="leise">Keine eingetragen – alle Mails werden übernommen.</p>`}
+      <div class="leiste"><button class="btn" data-absender="neu">Absender hinzufügen</button></div>`;
+  };
+  const laden = async () => {
+    const [d, m] = await Promise.all([api('/api/einstellungen/persoenlich'), api('/api/mail')]);
+    f = Object.fromEntries(d.felder.filter((x) => x.gruppe === 'E-Mail').map((x) => [x.key, x]));
+    st = m;
+    male();
+  };
+  const fenster = (titel, inhalt, speichern, entfernen) => {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'tagdialog';
+    dlg.tabIndex = -1;
+    dlg.innerHTML = T`<form method="dialog" class="einstellungen" novalidate><div class="kikopf"><h2>${esc(titel)}</h2><button type="button" class="kizu" data-zu="1" aria-label="${esc(tx('Schließen'))}">×</button></div>
+      ${inhalt}<p class="hinweis schlecht" data-fehler hidden></p>
+      <div class="leiste"><button type="submit" class="btn haupt">Speichern</button><button type="button" class="btn" data-zu="1">Abbrechen</button></div>
+      ${entfernen ? T`<div class="leiste"><button type="button" class="btn gefahr" data-weg="1">Entfernen</button></div>` : ''}</form>`;
+    const fehlerAus = async (fn) => {
+      const fe = dlg.querySelector('[data-fehler]');
+      fe.hidden = true;
+      dlg.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      try { await fn(); dlg.close(); await laden(); } catch (x) { fe.textContent = x.message; fe.hidden = false; dlg.querySelectorAll('button').forEach((b) => { b.disabled = false; }); }
+    };
+    dlg.addEventListener('submit', (ev) => { ev.preventDefault(); fehlerAus(() => speichern(dlg)); });
+    dlg.addEventListener('click', (ev) => {
+      const b = ev.target.closest('button[type=button]');
+      if (!b) return;
+      if (b.dataset.zu) dlg.close();
+      else if (b.dataset.weg && confirm(tx('Entfernen?'))) fehlerAus(entfernen);
+      else if (b.dataset.pruef) {
+        // Mit den Werten im Fenster, noch ungespeichert (leeres Passwort = gespeichertes).
+        const ziel = dlg.querySelector('[data-pruefung]');
+        b.disabled = true;
+        ziel.innerHTML = T`<p class="leise">${esc(tx('Prüft …'))}</p>`;
+        const werte = Object.fromEntries([...dlg.querySelectorAll('[data-k]')].map((e) => [e.dataset.k, e.value.trim()]));
+        api('/api/mail/pruefen', { method: 'POST', body: { werte } }).then((r) => { ziel.innerHTML = mailPruefungHtml(r); }, (x) => { ziel.innerHTML = T`<div class="hinweis schlecht klein">${esc(x.message)}</div>`; }).finally(() => { b.disabled = false; });
+      }
+    });
+    dlg.onclose = () => dlg.remove();
+    document.body.append(dlg);
+    dlg.showModal();
+    kiFensterRuhig(dlg);
+  };
+  const verbindung = () => {
+    const feld = (k, typ = 'text', extra = '') => {
+      const x = f[k] || {};
+      const geheim = x.art === 'secret';
+      return T`<label for="me-${k}">${esc(tx(x.name || k))}</label><input id="me-${k}" type="${geheim ? 'password' : typ}" data-k="${k}" value="${geheim ? '' : esc(x.wert || '')}"${geheim && x.gesetzt ? T` placeholder="${esc(tx('gesetzt – leer lassen zum Behalten'))}"` : ''} autocomplete="off" spellcheck="false"${extra}>
+        ${x.hilfe ? T`<p class="leise hilfe">${esc(tx(x.hilfe))}</p>` : ''}`;
+    };
+    const felder = (ks) => ks.map((k) => feld(k, MAIL_ZAHLEN.includes(k) ? 'number' : 'text', MAIL_ZAHLEN.includes(k) ? ' inputmode="numeric" min="0"' : '')).join('');
+    fenster(tx('Verbindung'), T`<h3>Empfang (IMAP)</h3>${felder(MAIL_EMPFANG)}<h3>Versand (SMTP)</h3><p class="leise hilfe">Für den späteren Mailversand; heute nur hinterlegt und prüfbar.</p>${felder(MAIL_VERSAND)}
+      <div class="leiste"><button type="button" class="btn" data-pruef="1">Verbindung prüfen</button></div><div data-pruefung></div>`, async (dlg) => {
+      const werte = Object.fromEntries([...dlg.querySelectorAll('[data-k]')].map((e) => [e.dataset.k, e.value.trim()]));
+      await api('/api/einstellungen/persoenlich', { method: 'PUT', body: { werte } });
+      melde(tx('Gespeichert'));
+      pruefung = '';
+      await new Promise((r) => setTimeout(r, 1200)); // Daten des Nutzers werden mit den neuen Werten neu geöffnet
+    });
+  };
+  const absenderFenster = (i) => {
+    const liste = absender();
+    const alt = i === 'neu' ? '' : liste[Number(i)];
+    const schreibe = async (neu) => {
+      await api('/api/einstellungen/persoenlich', { method: 'PUT', body: { werte: { MAIL_SENDERS: neu.join(', ') } } });
+      melde(tx('Gespeichert'));
+      await new Promise((r) => setTimeout(r, 1200));
+    };
+    fenster(alt ? tx('Absender') : tx('Absender hinzufügen'), T`<label for="me-abs">Adresse oder Domain</label><input id="me-abs" type="text" value="${esc(alt)}" placeholder="amazon.de" autocomplete="off" spellcheck="false" autocapitalize="none">`, async (dlg) => {
+      const v = dlg.querySelector('#me-abs').value.trim().toLowerCase().replace(/^@/, '');
+      if (!v || /[\s,]/.test(v) || !/^[^@]+(@[^@]+)?$/.test(v) || !v.includes('.')) throw new Error(tx('Eine Adresse oder Domain angeben'));
+      const rest = liste.filter((_, j) => String(j) !== String(i));
+      if (rest.includes(v)) throw new Error(tx('Steht schon in der Liste'));
+      if (i === 'neu') rest.push(v); else rest.splice(Number(i), 0, v);
+      await schreibe(rest);
+    }, alt ? () => schreibe(liste.filter((_, j) => j !== Number(i))) : null);
+  };
+  seite.onclick = async (ev) => {
+    const ab = ev.target.closest('[data-absender]');
+    if (ab) return absenderFenster(ab.dataset.absender);
+    const b = ev.target.closest('[data-a]');
+    if (!b) return;
+    if (b.dataset.a === 'verbindung') return verbindung();
+    b.disabled = true;
+    try {
+      if (b.dataset.a === 'pruefen') {
+        pruefung = mailPruefungHtml(await api('/api/mail/pruefen', { method: 'POST' }));
+      } else {
+        const r = await api('/api/mail/abruf', { method: 'POST' });
+        melde(r.fehler ? r.fehler : tx('{0} neue Mails', r.neu));
+      }
+      await laden();
+    } catch (x) { b.disabled = false; melde(x.message); }
+  };
+  aufraeumen = () => { seite.onclick = null; };
+  aktuell.neuLaden = laden;
+  await laden();
+}
+
 async function zeigeKalender() {
   seite.innerHTML = T`${kontoReiter('kalender')}<p class="leer">${esc(tx('Lädt …'))}</p>`;
   const laden = async () => {
@@ -5500,6 +5992,7 @@ async function zeigeWillkommen() {
     ${d.systemcode ? T`<p>Das System hat einen eigenen Schlüssel (mehrere Admins). Er schützt API-Schlüssel und Benachrichtigungen im Backup; dieser Code holt ihn auf einem neuen Server zurück.</p>
       <div class="karte"><div class="leise">Code des Systemschlüssels</div><code class="kopierbar">${esc(d.systemcode)}</code>
       <div class="leiste"><button class="btn" type="button" data-kopieren="system">Kopieren</button></div></div>` : ''}
+    <div class="hinweis schlecht"><strong>${esc(tx('Ohne diesen Code sind deine Daten verloren.'))}</strong> ${esc(tx('Die Schlüsseldateien liegen nie im Backup. Fehlen sie (neuer Server, Backup einspielen, gelöschtes Volume), öffnet nur dieser Code deine Daten – niemand kann ihn zurückholen, auch kein Admin.'))}${d.system ? ' ' + esc(tx('Er ist zugleich der Systemschlüssel: ohne ihn lässt sich kein Backup einspielen.')) : ''}${d.systemcode ? ' ' + esc(tx('Ohne den Code des Systemschlüssels lässt sich kein Backup einspielen.')) : ''}</div>
     <div class="hinweis warn">${d.systemcode ? tx('Schreib beide Codes auf oder leg sie in deinen Passwort-Manager. Sie werden nur jetzt angezeigt.') : tx('Schreib ihn auf oder leg ihn in deinen Passwort-Manager. Er wird nur jetzt angezeigt.')}</div>
     <form class="einstellungen" novalidate>
       ${d.name ? '' : T('<label for="w-name">Dein Name *</label><input id="w-name" name="name" maxlength="40" autocomplete="given-name" required>')}
@@ -5536,7 +6029,7 @@ async function zeigeWiederherstellen() {
     seite.innerHTML = T`<h1>Daten wiederherstellen</h1>
       <p>Der Schlüssel zu deinen Daten fehlt auf diesem Server (z. B. nach dem Wiederherstellen eines Backups auf einem neuen Server). Gib deinen Wiederherstellungscode ein, um sie wieder zu öffnen.</p>
       <form class="einstellungen" novalidate><label for="r-code">Wiederherstellungscode</label>
-        <input id="r-code" name="code" autocomplete="off" spellcheck="false" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX">
+        <input id="r-code" name="code" autocomplete="off" spellcheck="false" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX">${codeDatum(s.code_seit)}
         <div class="leiste"><button class="btn haupt" type="submit">Öffnen</button></div></form>`;
     const form = seite.querySelector('form');
     form.onsubmit = async (ev) => {
@@ -5559,7 +6052,7 @@ async function zeigeWiederherstellen() {
 async function zeigeKonto() {
   seite.innerHTML = T`${kontoReiter('konto')}<p class="leer">Lädt …</p>`;
   const laden = async () => {
-    const [g, o, t] = await Promise.all([api('/api/geraete'), api('/api/oauth/apps').catch(() => ({ apps: [] })), api('/api/zugang/api')]);
+    const [g, o, t, si] = await Promise.all([api('/api/geraete'), api('/api/oauth/apps').catch(() => ({ apps: [] })), api('/api/zugang/api'), api('/api/sitzung').catch(() => ({}))]);
     if (aktuell?.name !== 'konto') return;
     seite.innerHTML = T`${kontoReiter('konto')}<h1>Benutzer</h1>
       <p class="leise">${esc(tx('Angemeldet als {0} ({1}).', ich.name || '?', tx(ROLLE[ich.rolle] || ich.rolle || '')))}</p>
@@ -5578,6 +6071,7 @@ async function zeigeKonto() {
       <div class="leiste"><a class="btn haupt" href="/konto/verbinden">${esc(tx('App verbinden'))}</a><a class="btn" href="/konto/token">${esc(tx('Eigenes Token anlegen'))}</a></div>
       <h2>Wiederherstellungscode</h2>
       <p class="leise">Öffnet deine verschlüsselten Daten, falls der Schlüssel auf dem Server fehlt. Ein neuer Code verschlüsselt alle Daten neu und macht den alten ungültig.</p>
+      ${si.code_seit ? T`<p>${esc(tx('Aktueller Code vom {0}', zeit(si.code_seit)))}</p>` : ''}
       <div class="leiste"><a class="btn" href="/konto/code">Neuen Code erzeugen</a></div>
       <div class="leiste"><button class="btn gefahr" data-a="abmelden">Abmelden</button></div>`;
   };
@@ -5646,6 +6140,7 @@ async function zeigeNeuerCode() {
   const bestaetigen = () => {
     seite.innerHTML = T`<p><a class="btn klein" href="/konto">← ${esc(tx('Benutzer'))}</a></p><h1>Neuer Wiederherstellungscode</h1>
       <p>Deine Daten bekommen einen neuen Schlüssel und werden komplett neu verschlüsselt. Der bisherige Code gilt danach nicht mehr; den neuen siehst du nur einmal.</p>
+      <div class="hinweis schlecht">${esc(tx('Ohne den neuen Code sind deine Daten nicht wiederherstellbar, sobald der Schlüssel auf dem Server fehlt.'))}</div>
       <ul class="leise"><li>Dauert je nach Menge der Aufnahmen einige Sekunden bis Minuten; so lange sind deine Daten gesperrt.</li>
         <li>Ältere Backups öffnet weiterhin nur der alte Code. Danach wird gleich ein neues Backup angelegt.</li></ul>
       <div class="leiste"><a class="btn" href="/konto">Abbrechen</a><button class="btn haupt" data-neu>Neu verschlüsseln</button></div>`;
@@ -5927,11 +6422,12 @@ async function zeigeSystemschluessel() {
   const d = await api('/api/admin/systemschluessel');
   if (aktuell?.name !== 'systemschluessel') return;
   const kopf = T`${krumen([[tx('Backups'), '/status/backups'], [tx('Systemschlüssel')]])}<h1>Systemschlüssel</h1>
-    <p class="leise">Ein Backup enthält API-Schlüssel und den Schlüssel für Benachrichtigungen verschlüsselt. Auf einem neuen Server macht der Systemschlüssel sie wieder lesbar; die Daten jedes Nutzers öffnet sein eigener Wiederherstellungscode.</p>`;
+    <p class="leise">Ein Backup enthält API-Schlüssel und den Schlüssel für Benachrichtigungen verschlüsselt. Auf einem neuen Server macht der Systemschlüssel sie wieder lesbar; die Daten jedes Nutzers öffnet sein eigener Wiederherstellungscode.</p>
+    <div class="hinweis schlecht">${esc(tx('Schlüssel und Codes liegen nie im Backup. Ohne den Code des Systemschlüssels lässt sich kein Backup einspielen, ohne den Wiederherstellungscode eines Nutzers bleiben seine Daten auf einem neuen Server verschlossen.'))}</div>`;
   if (d.fehlt) {
     seite.innerHTML = kopf + (d.art === 'code'
       ? T`<div class="hinweis warn">Der Systemschlüssel fehlt auf diesem Server. Mit dem Code des Systemschlüssels zurückholen.</div>
-        <form class="einstellungen" id="sysform" novalidate><label for="syscode">Code des Systemschlüssels</label><input id="syscode" autocomplete="off" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX" required>
+        <form class="einstellungen" id="sysform" novalidate><label for="syscode">Code des Systemschlüssels</label><input id="syscode" autocomplete="off" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX" required>${codeDatum(d.code_seit)}
           <div class="leiste"><button class="btn haupt" type="submit">Wiederherstellen</button></div></form>`
       : T`<div class="hinweis warn">Der Systemschlüssel fehlt auf diesem Server. Er kommt automatisch zurück, sobald ${esc(d.name || tx('der Admin'))} die eigenen Daten mit dem Wiederherstellungscode öffnet.</div>`);
     const f = document.getElementById('sysform');
@@ -5956,7 +6452,8 @@ async function zeigeSystemschluessel() {
       if (b.dataset.sys === 'binden') { await api('/api/admin/systemschluessel/binden', { method: 'POST' }); melde(tx('Gebunden')); return zeigeSystemschluessel(); }
       const r = await api('/api/admin/systemschluessel/code', { method: 'POST' });
       seite.querySelector('.leiste').hidden = true;
-      document.getElementById('syscodeneu').innerHTML = T`<div class="hinweis warn">Diesen Code jetzt aufschreiben – er wird nur einmal gezeigt.</div>
+      document.getElementById('syscodeneu').innerHTML = T`<div class="hinweis schlecht"><strong>${esc(tx('Ohne diesen Code lässt sich kein Backup mehr einspielen.'))}</strong> ${esc(tx('Der Systemschlüssel liegt nie im Backup; auf einem neuen Server holt ihn nur dieser Code zurück – niemand kann ihn wiederherstellen.'))}</div>
+        <div class="hinweis warn">Diesen Code jetzt aufschreiben – er wird nur einmal gezeigt.</div>
         <p class="geraetecode wcode">${esc(r.code)}</p><div class="leiste"><a class="btn haupt" href="/status/backups">Notiert</a></div>`;
     } catch (e) { b.disabled = false; melde(e.message); }
   };
@@ -6466,8 +6963,9 @@ async function zeigeAnmelden() {
   if (s && (s.ersteinrichtung || !s.eingerichtet) && s.einrichtung) return zeigeEinrichtenKnopf(s);
   seite.innerHTML = T`<div class="mitte"><h1>Anmelden</h1>
     ${s?.neue_adresse ? T`<div class="hinweis warn">Neue Adresse: Passkeys gelten nur für die alte. Als Admin mit deinem Wiederherstellungscode anmelden und einen neuen Passkey anlegen; alle anderen lädt der Admin danach unter Nutzer neu ein.</div>
-      <form class="einstellungen" id="codeanmeldung" novalidate><div class="namenfeld"><label for="wcode-an">Wiederherstellungscode (Admin)</label><input id="wcode-an" autocomplete="off" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX" required></div>
-        <div class="leiste"><button class="btn haupt" type="submit">Weiter zum Passkey</button></div></form>` : ''}
+      <form class="einstellungen" id="codeanmeldung" novalidate><div class="namenfeld"><label for="kname-an">Kontoname (Admin)</label><input id="kname-an" maxlength="40" autocomplete="username" spellcheck="false" required></div>
+        <div class="namenfeld" id="wcode-schritt" hidden><label for="wcode-an">Wiederherstellungscode</label><input id="wcode-an" autocomplete="off" spellcheck="false" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX"><div id="wcode-datum"></div></div>
+        <div class="leiste"><button class="btn haupt" type="submit">Weiter</button></div></form>` : ''}
     <p class="leise">Anmeldung mit dem Passkey dieses Geräts.</p>
     <p><button class="btn haupt" id="los"${window.PublicKeyCredential ? '' : ' disabled'}>Mit Passkey anmelden</button></p>
     ${window.PublicKeyCredential ? '' : T('<p class="leise">Dieser Browser unterstützt keine Passkeys.</p>')}
@@ -6477,12 +6975,30 @@ async function zeigeAnmelden() {
       <input type="text" id="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="000000" required>
       <button class="btn" type="submit">Mit Code hinzufügen</button></form></div>`;
   const codeAn = document.getElementById('codeanmeldung');
-  if (codeAn) codeAn.onsubmit = async (ev) => {
-    ev.preventDefault();
-    const k = codeAn.querySelector('[type=submit]');
-    k.disabled = true;
-    try { const r = await api('/api/auth/wiederherstellungscode', { method: 'POST', body: { code: document.getElementById('wcode-an').value } }); geheZu(T`/einrichten#${r.token}`); } catch (f) { k.disabled = false; melde(f.message); }
-  };
+  // Erst der Kontoname, dann das Codefeld mit dem Datum des gültigen Codes. Unbekannte Namen gehen denselben Weg.
+  if (codeAn) {
+    const kname = document.getElementById('kname-an'), schritt = document.getElementById('wcode-schritt'), k = codeAn.querySelector('[type=submit]');
+    kname.oninput = () => { schritt.hidden = true; k.textContent = tx('Weiter'); };
+    codeAn.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const name = kname.value.trim();
+      if (!name) { melde(tx('Bitte den Kontonamen eingeben')); kname.focus(); return; }
+      k.disabled = true;
+      try {
+        if (schritt.hidden) {
+          const d = await api('/api/auth/wiederherstellungscode/datum', { method: 'POST', body: { name } });
+          document.getElementById('wcode-datum').innerHTML = codeDatum(d.code_seit);
+          schritt.hidden = false;
+          k.textContent = tx('Weiter zum Passkey');
+          document.getElementById('wcode-an').focus();
+        } else {
+          const r = await api('/api/auth/wiederherstellungscode', { method: 'POST', body: { name, code: document.getElementById('wcode-an').value } });
+          return geheZu(T`/einrichten#${r.token}`);
+        }
+      } catch (f) { melde(f.message); }
+      k.disabled = false;
+    };
+  }
   // Höchstens ein Versuch je 5 Sekunden (der Server prüft das auch); der Knopf zählt herunter.
   const knopf = document.querySelector('#codeform button');
   let sperre = null;
@@ -6538,7 +7054,7 @@ async function zeigeEinrichten() {
       <div class="namenfeld"><label for="nutzer">Dein Name</label><input type="text" id="nutzer" maxlength="40" autocomplete="name" placeholder="Vorname" required></div>`
     : T('<p class="leise">Dieses Gerät bekommt einen Passkey. Ein Passwort gibt es nicht.</p>')}
     ${mitCode ? T`<div class="namenfeld"><label for="wcode-e">Dein Wiederherstellungscode</label><input id="wcode-e" autocomplete="off" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX" required>
-      <p class="leise hilfe">Deine Daten sind auf diesem Server noch verschlüsselt zu – der Code öffnet sie.</p></div>` : ''}
+      ${codeDatum(art.code_seit)}<p class="leise hilfe">Deine Daten sind auf diesem Server noch verschlüsselt zu – der Code öffnet sie.</p></div>` : ''}
     <label for="name">Name des Geräts</label><input type="text" id="name" maxlength="40" placeholder="z. B. Handy">
     <div class="leiste"><button class="btn haupt" id="los"${token && window.PublicKeyCredential ? '' : ' disabled'}>Passkey anlegen</button></div>
     ${token ? '' : T('<div class="hinweis schlecht">Der Link enthält keinen Einrichtungs-Code.</div>')}
@@ -6570,7 +7086,7 @@ async function zeigeEinrichten() {
 // ---------- Menü (Hamburger links): drei Hauptseiten, darunter ihre Unterseiten ----------
 
 // Seite → Bereich im Menü.
-const BEREICH = { zugang: 'status', zugangCode: 'status', nutzer: 'system', nutzerNeu: 'system', einladung: 'system', neuEinladen: 'system', nutzerBearbeiten: 'system', backupHochladen: 'system', systemschluessel: 'system', kalender: 'status', mcp: 'status', ring: 'status', ringBearbeiten: 'status', joplin: 'status', einstellungBearbeiten: 'status', darstellung: 'status', geraetNeu: 'status', tagsVerwalten: 'status', kosten: 'status', papierkorb: 'status', update: 'system', backups: 'system', einstellungen: 'status', einstellungenBearbeiten: 'status', pebble: 'status', gedaechtnis: 'status', gedaechtnisBearbeiten: 'status', liste: 'listen', verschieben: 'listen', listeBearbeiten: 'listen', gruppeBearbeiten: 'listen', eintrag: 'verlauf', planung: 'verlauf', tags: 'verlauf', antwort: 'verlauf', umhaengen: 'verlauf', wortlaut: 'verlauf', einsortieren: 'verlauf', suche: 'verlauf' };
+const BEREICH = { sendung: 'verlauf', sendungBearbeiten: 'verlauf', zugang: 'status', zugangCode: 'status', nutzer: 'system', nutzerNeu: 'system', einladung: 'system', neuEinladen: 'system', nutzerBearbeiten: 'system', backupHochladen: 'system', systemschluessel: 'system', kalender: 'status', mcp: 'status', ring: 'status', ringBearbeiten: 'status', joplin: 'status', einstellungBearbeiten: 'status', darstellung: 'status', geraetNeu: 'status', tagsVerwalten: 'status', kosten: 'status', papierkorb: 'status', update: 'system', backups: 'system', einstellungen: 'status', einstellungenBearbeiten: 'status', pebble: 'status', gedaechtnis: 'status', gedaechtnisBearbeiten: 'status', liste: 'listen', verschieben: 'listen', listeBearbeiten: 'listen', gruppeBearbeiten: 'listen', eintrag: 'verlauf', planung: 'verlauf', tags: 'verlauf', antwort: 'verlauf', umhaengen: 'verlauf', wortlaut: 'verlauf', einsortieren: 'verlauf', suche: 'verlauf' };
 const lokal = (k, v = '') => { try { return localStorage.getItem(k) ?? v; } catch { return v; } };
 let alleGruppenZeigen = false;
 function maleMenue() {
@@ -6617,7 +7133,7 @@ function maleMenue() {
   const link = (k, x) => (x.knopf ? T`<button type="button" class="${k} mehr" ${x.knopf}><span>${esc(x.name)}</span></button>` : x.leer && !x.an ? T`<span class="${k} gesperrt" aria-disabled="true"><span>${esc(x.name)}</span>${x.extra || ''}</span>` : linkAktiv(k, x));
   const linkAktiv = (k, x) => T`<a class="${k}${x.an ? ' aktiv' : ''}" href="${x.href}"${x.setze ? T` data-setze="${x.setze[0]}" data-wert="${esc(x.setze[1])}"` : ''}${x.an ? ' aria-current="page"' : ''}><span>${esc(x.name)}</span>${x.extra || ''}</a>`;
   // Fuß: Nutzung, Name (führt zu den Benutzereinstellungen) mit Abmelden rechts, Version und Spenden.
-  const nutzerSeiten = ['pebble', 'konto', 'zugangCode', 'geraetNeu', 'mcp', 'tokenNeu', 'kalender', 'benachrichtigungen', 'darstellung'];
+  const nutzerSeiten = ['pebble', 'konto', 'zugangCode', 'geraetNeu', 'mcp', 'tokenNeu', 'kalender', 'email', 'benachrichtigungen', 'darstellung'];
   const nutzerAktiv = nutzerSeiten.includes(name);
   nav.innerHTML = T`${teile.map((t) => T`<div class="menuegruppe">${link('menuehaupt', { ...t, an: bereich === t.id })}${t.unter.map((u) => link('menueunter', u)).join('')}</div>`).join('')}
     <div class="menuefuss">${ringBalkenHtml()}
@@ -6793,6 +7309,92 @@ async function ladeZaehler() {
     return; // offline: alte Zahl bleibt
   }
   maleMenue();
+}
+
+// ---------- Sendungen: Pakete aus dem Mail-Eingang mit ihrem letzten Stand; erledigt setzt nur der Nutzer ----------
+
+const SENDUNG_KLASSE = { zugestellt: 'fertig', abholbereit: 'in_arbeit', problem: 'fehler', in_zustellung: 'termin', versendet: 'termin', bestellt: 'neutral' };
+// Überfällig: erwarteter Tag vorbei, noch nicht zugestellt/abholbereit und seitdem kein neuer Stand.
+const sendungUeberfaellig = (s) => {
+  if (!s.erwartet || ['zugestellt', 'abholbereit'].includes(s.status)) return false;
+  const ende = new Date(s.erwartet); ende.setHours(24, 0, 0, 0);
+  return Date.now() >= ende.getTime() && (s.status_zeit || 0) < ende.getTime();
+};
+const sendungKlasse = (s) => (sendungUeberfaellig(s) ? 'fehler' : SENDUNG_KLASSE[s.status] || 'neutral');
+const sendungTitel = (s) => s.haendler || s.paketdienst || tx('Sendung');
+const sendungArtikel = (s) => (s.artikel || []).map((a) => (a.menge > 1 ? `${a.menge} × ${a.name}` : a.name)).join(', ');
+// Einzelpreis „12,99 €“ (Euro); 0/fehlend = unbekannt.
+const sendungPreis = (p) => (p > 0 ? `${p.toLocaleString(LOCALE, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €` : '');
+// Artikelzeile mit Menge und Preis: „2 × Kabel à 12,99 €“ (auch Format des Bearbeiten-Felds).
+const sendungArtikelZeile = (a) => `${a.menge > 1 ? `${a.menge} × ` : ''}${a.name}${a.preis > 0 ? ` à ${sendungPreis(a.preis)}` : ''}`;
+const sendungNummer = (s) => (s.sendungsnummer ? (s.link ? T`<a href="${esc(s.link)}" target="_blank" rel="noopener">${esc(s.sendungsnummer)}</a>` : esc(s.sendungsnummer)) : '');
+const sendungBadge = (s) => T`<span class="badge ${sendungKlasse(s)}">${esc(s.status_name || s.status)}${sendungUeberfaellig(s) ? T` · ${tx('überfällig')}` : ''}</span>`;
+const sendungTag = (ms) => new Date(ms).toLocaleDateString(LOCALE, { weekday: 'short', day: '2-digit', month: '2-digit' });
+// Stand in einer Zeile: Text des Stands, Zeit, erwartet.
+
+// Vorschau einer Sendungs-Notiz im Verlauf: Stand, erwartet, Paketdienst und Nummer (der Shop steht im Listen-Badge).
+function sendungVorschau(liste) {
+  const zeilen = liste.map((s) => {
+    const dienst = s.paketdienst && s.paketdienst !== sendungTitel(s) ? `${s.paketdienst} ` : '';
+    const erwartet = s.erwartet && !['zugestellt', 'abholbereit'].includes(s.status) ? tx('erwartet {0}', sendungTag(s.erwartet)) : '';
+    return [s.status_text, erwartet, s.sendungsnummer ? `${dienst}${s.sendungsnummer}` : '', s.unklar].filter(Boolean).map(esc).join(' · ');
+  }).filter(Boolean);
+  return zeilen.length ? T`<div class="vorschau">${zeilen.join('<br>')}</div>` : '';
+}
+
+// Daten einer Sendung als Zeilen {name, html} (Eckdaten der Notiz bzw. Tabelle im Sendungsblock).
+function sendungFakten(s) {
+  const z = (name, html) => (html ? [{ name, html }] : []);
+  return [...z(tx('Händler'), esc(s.haendler)), ...z(tx('Bestellnummer'), esc(s.bestellnummer)), ...z(tx('Paketdienst'), esc(s.paketdienst)),
+    ...z(tx('Sendungsnummer'), sendungNummer(s)),
+    ...z(tx('Sendungsverfolgung'), !s.sendungsnummer && s.link ? T`<a href="${esc(s.link)}" target="_blank" rel="noopener">${esc(tx('Verfolgen'))}</a>` : ''),
+    ...z(tx('Artikel'), (s.artikel || []).some((a) => a.preis > 0) ? s.artikel.map((a) => esc(sendungArtikelZeile(a))).join('<br>') : ''),
+    ...z(tx('Stand vom'), s.status_zeit ? esc(zeit(s.status_zeit)) + (s.status_quelle === 'manuell' ? T` <span class="leise">(von Hand)</span>` : '') : ''),
+    ...z(tx('Erwartet'), s.erwartet ? esc(tag(s.erwartet)) : '')];
+}
+
+// Block einer Sendung in ihrer Notiz: Stand, Stift zur Bearbeitungsseite (Ansicht ohne Felder); mitDaten = eigene Tabelle.
+function sendungBlock(s, mitDaten = true) {
+  return T`<div class="hinweis${s.status === 'problem' ? ' schlecht' : s.status === 'zugestellt' ? ' gut' : ''}"><strong>${tx('Sendung')}:</strong> ${sendungBadge(s)}${s.status_text ? ` ${esc(s.status_text)}` : ''}
+    <a class="titelknopf" href="/sendung/${s.id}/bearbeiten" title="${esc(tx('Sendung bearbeiten'))}" aria-label="${esc(tx('Sendung bearbeiten'))}">${STIFT}</a></div>
+    ${s.unklar ? T`<div class="hinweis warn">${esc(s.unklar)}</div>` : ''}
+    ${mitDaten ? eckdatenHtml([], sendungFakten(s)) : ''}`;
+}
+
+// Alte Adresse einer Sendung: zur Notiz der Sendung.
+async function zeigeSendung(id) {
+  try { const s = await api(T`/api/sendungen/${id}`); geheZu(T`/eintrag/${s.notiz}`, true); } catch (f) { seite.innerHTML = T`<p class="leer">${esc(f.message)}</p>`; }
+}
+
+// Eigene Seite zum Bearbeiten (Ansicht ohne Felder). Artikel: je Zeile einer, „2 × Name“ für die Menge.
+async function zeigeSendungBearbeiten(id) {
+  const s = await api(T`/api/sendungen/${id}`);
+  const feld = (fid, name, wert, max) => T`<label for="${fid}">${name}</label><input type="text" id="${fid}" maxlength="${max}" value="${esc(wert || '')}">`;
+  seite.innerHTML = T`${krumen([[tx('Verlauf'), '/'], [sendungTitel(s), T`/eintrag/${s.notiz}`], [tx('Sendung bearbeiten')]])}<h1>Sendung bearbeiten</h1>
+    ${feld('shaendler', tx('Händler'), s.haendler, 120)}${feld('sbestell', tx('Bestellnummer'), s.bestellnummer, 80)}
+    ${feld('sdienst', tx('Paketdienst'), s.paketdienst, 60)}${feld('snummer', tx('Sendungsnummer'), s.sendungsnummer, 60)}
+    <label for="sstatus">Status</label><select id="sstatus">${(s.status_liste || []).map((o) => T`<option value="${esc(o.id)}"${o.id === s.status ? ' selected' : ''}>${esc(o.name)}</option>`).join('')}</select>
+    ${feld('stext', tx('Stand'), s.status_text, 300)}
+    <label for="sartikel">Artikel</label><textarea id="sartikel" rows="4" placeholder="2 × USB-C-Kabel à 4,99 €">${esc((s.artikel || []).map(sendungArtikelZeile).join('\n'))}</textarea>
+    <p class="leise">Je Zeile ein Artikel, Preis je Stück mit „à“. Ein von Hand gesetzter Stand gilt, bis eine neuere Mail kommt.</p>
+    <div class="leiste"><button class="btn haupt" id="ssichern">Speichern</button><a class="btn" href="/eintrag/${s.notiz}">Abbrechen</a></div>`;
+  document.getElementById('ssichern').onclick = async (ev) => {
+    const wert = (fid) => document.getElementById(fid).value.trim();
+    const artikel = wert('sartikel').split('\n').map((z) => z.trim()).filter(Boolean).map((z) => {
+      const p = z.match(/^(.*?)\s+à\s+(\d+(?:[.,]\d{1,2})?)\s*€?$/);
+      const preis = p ? Number(p[2].replace(',', '.')) : 0;
+      if (p) z = p[1].trim();
+      const m = z.match(/^(\d+)\s*[×x*]\s*(.+)$/i);
+      return m ? { name: m[2].trim(), menge: Number(m[1]), preis } : { name: z, menge: 1, preis };
+    });
+    ev.target.disabled = true;
+    try {
+      await api(T`/api/sendungen/${id}`, { method: 'PUT', body: { haendler: wert('shaendler'), bestellnummer: wert('sbestell'), paketdienst: wert('sdienst'),
+        sendungsnummer: wert('snummer'), status: wert('sstatus'), status_text: wert('stext'), artikel } });
+      melde(tx('Gespeichert'));
+      geheZu(T`/eintrag/${s.notiz}`, true);
+    } catch (f) { ev.target.disabled = false; melde(f.message); }
+  };
 }
 
 // ---------- Live-Daten (SSE), Verbindung, Start ----------

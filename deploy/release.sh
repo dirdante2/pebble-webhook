@@ -18,6 +18,8 @@ case "$CH" in
     stable) grep -q "^## \[$V\]" RELEASES.md || { echo "RELEASES.md: Abschnitt „## [$V]“ fehlt" >&2; exit 1; } ;;
     beta) grep -q "^## \[$V-beta\]" RELEASES.md || { echo "RELEASES.md: Abschnitt „## [$V-beta]“ fehlt" >&2; exit 1; } ;;
 esac
+go vet ./...
+go test ./... # Volltest vor jedem Release-Build (deploy.sh lässt ihn weg)
 KEY="${PEBBLE_SIGNING_KEY:-$HOME/.ssh/pebble-release-signing.pem}"
 [ -r "$KEY" ] || { echo "Signierschlüssel fehlt ($KEY) – ohne Signatur installiert kein Server das Release" >&2; exit 1; }
 git tag "v$V-$CH"

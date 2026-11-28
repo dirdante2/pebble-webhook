@@ -40,6 +40,41 @@ var (
 // am Zusatz erkennt der Reimport das auch ohne Datenbank.
 const webMark = "-web"
 
+// Dateinamen der Aufnahmen: <JJJJMMTT-HHMMSS>_<id>[-web].<ext>[.enc] – Zeit der Aufnahme (Ortszeit), sekundengenau.
+// Ältere Dateien (<id>…) benennt sortAudio beim Start um. Der ganze Dateiname ist Teil der Verschlüsselung (AAD),
+// so bleiben die Dateien auch für ältere Versionen lesbar; beim Umbenennen wird neu versiegelt.
+const (
+	audioStampLayout = "20060102-150405"
+	audioStampSep    = "_"
+)
+
+var audioStampRe = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}_`)
+
+// audioTime: Zeitpunkt der Aufnahme (sonst Eingang, sonst jetzt) in Ortszeit.
+func audioTime(j *store.Job) time.Time {
+	switch {
+	case j.RecordedAt > 0:
+		return time.UnixMilli(j.RecordedAt)
+	case j.ReceivedAt > 0:
+		return time.UnixMilli(j.ReceivedAt)
+	}
+	return time.Now()
+}
+
+// audioFileName: Soll-Name einer Aufnahme aus ihrem Eintrag und dem bisherigen Namen (Endung, .enc).
+func audioFileName(j *store.Job, cur string, web bool) string {
+	plain := plainName(cur)
+	name := audioTime(j).Format(audioStampLayout) + audioStampSep + j.ID
+	if web {
+		name += webMark
+	}
+	name += filepath.Ext(plain)
+	if strings.HasSuffix(cur, schluessel.AudioExt) {
+		name += schluessel.AudioExt
+	}
+	return name
+}
+
 // plainName: Dateiname einer Aufnahme ohne die Endung der Verschlüsselung (<id>.m4a.enc → <id>.m4a).
 func plainName(name string) string {
 	return strings.TrimSuffix(filepath.Base(name), schluessel.AudioExt)
@@ -49,6 +84,9 @@ func plainName(name string) string {
 func audioIDOf(name string) (id string, web bool) {
 	name = plainName(name)
 	base := strings.TrimSuffix(name, filepath.Ext(name))
+	if loc := audioStampRe.FindStringIndex(base); loc != nil {
+		base = base[loc[1]:]
+	}
 	if id, ok := strings.CutSuffix(base, webMark); ok {
 		return id, true
 	}
@@ -64,9 +102,27 @@ func audioSub(mode string) string {
 	return "diktat"
 }
 
-// modeOfPath: Art aus dem Unterordner (relativer Pfad); ohne Unterordner (vor 1.31) diktat.
+// audioSource: oberster Ordner je Quelle – Pebble-Ring (pebble) getrennt von der Web-App (app). Zusätzlich trägt der
+// Dateiname der Web-App-Aufnahmen „-web“, damit der Reimport sie auch ohne Ordner erkennt.
+func audioSource(web bool) string {
+	if web {
+		return "app"
+	}
+	return "pebble"
+}
+
+// audioDir: Ordner einer Aufnahme – audio/<pebble|app>/<diktat|planung>/JJJJ/MM.
+func (a *App) audioDir(web bool, mode string, at time.Time) string {
+	return filepath.Join(a.audioRoot(), audioSource(web), audioSub(mode), at.Format("2006/01"))
+}
+
+// modeOfPath: Art aus dem Unterordner (relativer Pfad, auch unter pebble/ bzw. app/); ohne Unterordner (vor 1.31) diktat.
 func modeOfPath(rel string) string {
-	if strings.HasPrefix(filepath.ToSlash(rel), "planung/") {
+	rel = filepath.ToSlash(rel)
+	for _, src := range []string{"pebble/", "app/"} {
+		rel = strings.TrimPrefix(rel, src)
+	}
+	if strings.HasPrefix(rel, "planung/") {
 		return "planung"
 	}
 	return "diktat"
@@ -97,26 +153,23 @@ func (a *App) sortAudio() {
 		if !ok {
 			continue // Datei fehlt: bleibt erkennbar (Abspielen meldet es)
 		}
-		rel, err := filepath.Rel(root, cur)
-		if err != nil || strings.HasPrefix(rel, "..") {
-			continue
-		}
-		rest := filepath.ToSlash(rel)
-		for _, sub := range []string{"diktat/", "planung/"} {
-			rest = strings.TrimPrefix(rest, sub)
-		}
-		want := filepath.Join(root, audioSub(j.Mode), filepath.FromSlash(rest))
+		_, web := audioIDOf(cur)
+		web = web || j.Source == "web"
+		want := filepath.Join(a.audioDir(web, j.Mode, audioTime(j)), audioFileName(j, cur, web))
 		if cur != want {
-			if err := os.MkdirAll(filepath.Dir(want), 0o750); err != nil {
+			if err := a.moveAudio(cur, want); err != nil {
+				logf("Audio einsortieren: %s: %v", filepath.Base(cur), err)
+				continue
+			}
+			if err := a.DB.SetAudioPath(j.ID, want); err != nil {
 				logf("Audio einsortieren: %v", err)
+				os.Remove(want)
 				continue
 			}
-			if err := os.Rename(cur, want); err != nil {
-				logf("Audio einsortieren: %s: %v", rel, err)
-				continue
-			}
+			os.Remove(cur)
 			cur = want
 			moved++
+			continue
 		}
 		if j.AudioPath != cur {
 			if err := a.DB.SetAudioPath(j.ID, cur); err != nil {
@@ -126,9 +179,54 @@ func (a *App) sortAudio() {
 			fixed++
 		}
 	}
+	if moved > 0 {
+		a.removeEmptyDirs(root)
+	}
 	if moved > 0 || fixed > 0 {
 		logf("Audio einsortieren: %d verschoben, %d Pfade angepasst", moved, fixed)
 	}
+}
+
+// moveAudio legt eine Aufnahme unter neuem Namen ab (das Original löscht der Aufrufer, sobald der Pfad gilt).
+// Verschlüsselte Dateien werden neu versiegelt, weil der Dateiname Teil der Verschlüsselung ist.
+func (a *App) moveAudio(cur, want string) error {
+	if err := os.MkdirAll(filepath.Dir(want), 0o750); err != nil {
+		return err
+	}
+	if _, err := os.Stat(want); err == nil {
+		return nil // liegt schon (abgebrochener früherer Lauf: Link bzw. fertig versiegelt)
+	}
+	if !strings.HasSuffix(cur, schluessel.AudioExt) || plainName(cur) == plainName(want) {
+		// unverschlüsselt oder nur ein anderer Ordner: ein Link hält das Original, bis der Pfad gilt
+		return os.Link(cur, want)
+	}
+	data, err := a.readAudio(cur)
+	if err != nil {
+		return err
+	}
+	sealed, err := schluessel.SealAudio(a.audioKey, plainName(want), data)
+	if err != nil {
+		return err
+	}
+	tmp := want + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(sealed)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, want)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
 // removeEmptyDirs löscht leere Unterordner (z. B. Monate, deren Aufnahmen nach der Frist gelöscht oder in
@@ -142,7 +240,7 @@ func (a *App) removeEmptyDirs(root string) {
 		return nil
 	})
 	for i := len(dirs) - 1; i >= 0; i-- { // tiefste zuerst
-		if rel, _ := filepath.Rel(root, dirs[i]); rel == "diktat" || rel == "planung" {
+		if rel, _ := filepath.Rel(root, dirs[i]); keptAudioDir(filepath.ToSlash(rel)) {
 			continue
 		}
 		if entries, err := os.ReadDir(dirs[i]); err == nil && len(entries) == 0 {
@@ -368,4 +466,13 @@ func (a *App) audioStats(paths []string) map[string]any {
 		out["gesamt_sekunden"] = secs
 	}
 	return out
+}
+
+// keptAudioDir: Grundordner, die auch leer bleiben (pebble/ und app/ je mit diktat/ und planung/).
+func keptAudioDir(rel string) bool {
+	switch rel {
+	case "pebble", "app", "pebble/diktat", "pebble/planung", "app/diktat", "app/planung":
+		return true
+	}
+	return false
 }

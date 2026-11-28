@@ -61,8 +61,9 @@ type System struct {
 	locked map[int64]string // Nutzer, deren Daten nicht geöffnet sind → Grund (gesperrt, Schlüssel fehlt …)
 	runCtx context.Context  // Lebensdauer der Worker (für später geöffnete Nutzer)
 
-	rekeyMu sync.Mutex
-	rekey   map[int64]*rekeyState // Neuverschlüsselung je Nutzer (neuer Wiederherstellungscode)
+	rekeyMu    sync.Mutex
+	recoveryMu sync.Mutex            // Fehlversuche der Anmeldung mit Code
+	rekey      map[int64]*rekeyState // Neuverschlüsselung je Nutzer (neuer Wiederherstellungscode)
 
 	setupWin *setupWindow // „Einrichten“ ohne Passkey in den ersten 5 Minuten nach dem Start
 }
@@ -96,6 +97,10 @@ type App struct {
 
 	mcpMu       sync.Mutex
 	mcpApproved map[string]time.Time // Freigaben von listen_aufraeumen-Vorschlägen (einmal, 15 min)
+
+	streams audioStreams // vorab geschickte Teile laufender Aufnahmen aus der Web-App
+
+	mailMu sync.Mutex // ein Abruf des Postfachs zur Zeit (Worker oder „Jetzt abrufen“)
 }
 
 // Gründe, warum die Daten eines Nutzers nicht geöffnet sind.
@@ -111,6 +116,8 @@ func NewSystem(cfg *config.Config, db *store.System, ai AI, version string, note
 	// Joplin-Zugangsdaten gehören einem Nutzer, nie dem System: wer nichts Eigenes gesetzt hat, bekommt s.Cfg und
 	// darf so nie den Zugang eines anderen nutzen (Altwerte in system.db verschiebt movePrivateSettings).
 	cfg.JoplinEnabled, cfg.JoplinURL, cfg.JoplinEmail, cfg.JoplinPassword = false, "", "", ""
+	cfg.MailHost, cfg.MailUser, cfg.MailPassword, cfg.MailSenders = "", "", "", nil
+	cfg.SMTPHost, cfg.SMTPUser, cfg.SMTPPassword, cfg.MailFrom = "", "", "", ""
 	if notes == nil {
 		notes = func(*config.Config) Notes { return nil }
 	}
@@ -336,6 +343,7 @@ func (s *System) Run(ctx context.Context) {
 	go s.AutoUpdate(ctx)
 	go s.BackupSchedule(ctx)
 	go s.TelemetrySchedule(ctx)
+	go s.ModelTemplateSchedule(ctx)
 	s.startWhisper(ctx)
 	if s.hasOpenRouter() {
 		s.refreshORCatalogSoon(false) // nur, wenn der Katalog fehlt (höchstens alle 24 h)

@@ -51,7 +51,7 @@ Image [`dirdante/pebble-index-webapp`](https://hub.docker.com/r/dirdante/pebble-
 ```bash
 docker run -d --name pebble --restart unless-stopped -p 8080:8080 \
   -e TZ=Europe/Berlin -e PUID=1000 -e PGID=1000 \
-  -v pebble-config:/config dirdante/pebble-index-webapp:stable
+  -v pebble-config:/config -v pebble-keys:/keys dirdante/pebble-index-webapp:stable
 docker logs pebble    # address of the setup wizard
 ```
 

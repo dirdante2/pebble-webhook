@@ -112,6 +112,16 @@ func (a *App) jobSummary(j *store.Job) map[string]any {
 	if j.Mode == "diktat" && j.PlanningID == "" {
 		m["erledigt"] = j.DoneAt
 	}
+	// Sendungen der Notiz: Stand je Paket für Karte und Detail.
+	if j.Art == "sendung" {
+		if shs, err := a.DB.ShipmentsOfJob(j.ID); err == nil && len(shs) > 0 {
+			var out []map[string]any
+			for _, sh := range shs {
+				out = append(out, a.shipmentJSON(sh))
+			}
+			m["sendungen"] = out
+		}
+	}
 	if j.Mode == "diktat" {
 		if d := parseDictation(j.Result); d != nil {
 			if len(d.Fragen) > 0 && j.State == store.StateDone && !j.Failed {
@@ -338,7 +348,7 @@ func (a *App) handleHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, resp)
 		return
 	}
-	if kind != "diktat" && kind != "planung" {
+	if kind != "diktat" && kind != "planung" && kind != "sendung" {
 		kind = ""
 	}
 	// offen=1: nur offene Einträge (Notiz/Termin nicht erledigt, Planung nicht geschlossen).
@@ -372,7 +382,7 @@ func (a *App) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	// Zahlen der Filterknöpfe: alle offenen Einträge ihrer Art, auch die noch nicht geladenen.
 	counts := map[string]any{"fragen": total, "termin": len(upcoming)}
-	for name, k := range map[string]string{"alles": "", "diktat": "diktat", "planung": "planung"} {
+	for name, k := range map[string]string{"alles": "", "diktat": "diktat", "planung": "planung", "sendung": "sendung"} {
 		n, err := a.DB.HistoryOpenCount(k, tags, 0)
 		if err != nil {
 			writeErr(w, 500, "speicher", "Datenbankfehler")
@@ -383,7 +393,7 @@ func (a *App) handleHistory(w http.ResponseWriter, r *http.Request) {
 	// neu: noch nicht aufgerufene Einträge seit zuletzt gesehen (seit=) je Filter – die Web-App zeigt sie gelb im Menü.
 	newCounts := map[string]int{}
 	if seit > 0 {
-		for name, k := range map[string]string{"alles": "", "diktat": "diktat", "termin": "termin", "planung": "planung"} {
+		for name, k := range map[string]string{"alles": "", "diktat": "diktat", "termin": "termin", "planung": "planung", "sendung": "sendung"} {
 			n, err := a.DB.HistoryUnreadCount(k, tags, seit)
 			if err != nil {
 				writeErr(w, 500, "speicher", "Datenbankfehler")
@@ -575,6 +585,19 @@ func (a *App) handleJob(w http.ResponseWriter, r *http.Request) {
 				list = append(list, itemJSON(it))
 			}
 			m["liste"] = map[string]any{"id": l.ID, "nr": l.Nr, "name": l.Name, "projekt": l.Project, "punkte": list}
+		}
+		// Folgemails einer Sendung hängen an dieser Notiz; eine angehängte Notiz verweist auf ihre.
+		if kids, err := a.DB.JobChildren(j.ID); err == nil && len(kids) > 0 {
+			var ks []map[string]any
+			for _, k := range kids {
+				ks = append(ks, map[string]any{"id": k.ID, "nr": k.Nr, "titel": shortTitle(k.Title), "zeit": k.RecordedAt})
+			}
+			m["angehaengt"] = ks
+		}
+		if pid := a.DB.JobParent(j.ID); pid != "" {
+			if p, err := a.DB.Job(pid); err == nil && p.DeletedAt == 0 {
+				m["haengt_an"] = map[string]any{"id": p.ID, "nr": p.Nr, "titel": shortTitle(p.Title)}
+			}
 		}
 	case "planung":
 		if p, err := a.DB.Planning(j.PlanningID); err == nil {
@@ -848,25 +871,39 @@ func (a *App) handleAnswer(w http.ResponseWriter, r *http.Request) {
 	a.insertWebJob(w, j)
 }
 
-// saveWebAudio speichert eine mitgeschickte Aufnahme (Feld audio) als <id>-web.<ext>; ohne Feld nichts.
-// false = Fehler, Antwort ist schon geschrieben.
-func (a *App) saveWebAudio(w http.ResponseWriter, r *http.Request, j *store.Job) bool {
-	f, hdr, err := r.FormFile("audio")
+// handleNeighbors: GET /api/verlauf/nachbarn?typ=eintrag|planung&id=… – voriger (neuerer) und nächster (älterer)
+// Eintrag im ungefilterten Verlauf, zum Wischen auf der Detailseite ohne Ausgangsansicht.
+func (a *App) handleNeighbors(w http.ResponseWriter, r *http.Request) {
+	kind := "job"
+	if r.URL.Query().Get("typ") == "planung" {
+		kind = "planung"
+	}
+	older, newer, err := a.DB.HistoryNeighbors(kind, r.URL.Query().Get("id"))
 	if err != nil {
-		return true
+		writeErr(w, 500, "speicher", "Datenbankfehler")
+		return
 	}
-	data, rerr := io.ReadAll(f)
-	f.Close()
-	if rerr != nil || len(data) == 0 {
-		writeErr(w, 400, "ungueltig", "Aufnahme nicht lesbar")
-		return false
+	ref := func(h *store.HistRef) any {
+		if h == nil {
+			return nil
+		}
+		t := "eintrag"
+		if h.Kind == "planung" {
+			t = "planung"
+		}
+		return map[string]string{"typ": t, "id": h.ID}
 	}
-	mimeType := hdr.Header.Get("Content-Type")
-	if !strings.HasPrefix(mimeType, "audio/") && !strings.HasPrefix(mimeType, "video/") {
-		writeErr(w, 400, "ungueltig", "Die Datei ist keine Aufnahme")
-		return false
+	writeJSON(w, 200, map[string]any{"vorher": ref(newer), "naechster": ref(older)})
+}
+
+// saveWebAudio speichert eine mitgeschickte Aufnahme (Feld audio oder vorab gestreamt, strom=<n>) als <id>-web.<ext>;
+// ohne Aufnahme nichts. false = Fehler, Antwort ist schon geschrieben.
+func (a *App) saveWebAudio(w http.ResponseWriter, r *http.Request, j *store.Job) bool {
+	data, mimeType, ok := a.webAudio(w, r)
+	if !ok || data == nil {
+		return ok
 	}
-	path, err := a.saveAudio(j.ID, j.Mode, data, mimeType, true)
+	path, err := a.saveAudio(j, data, mimeType, true)
 	if err != nil {
 		logf("Web-App: Audio speichern: %v", err)
 		writeErr(w, http.StatusInsufficientStorage, "speicher", "Speicher nicht verfügbar")
@@ -1026,6 +1063,12 @@ func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
 	out["speicher"] = speicher
 	if a.isAdmin() {
 		out["speicher_nutzer"] = a.System.storageByUser()
+		if w := config.KeyDirWarning(); w != "" {
+			out["schluessel_warnung"] = i18n.T(w)
+		}
+		if f := a.System.recoveryFails(); f.Count > 0 {
+			out["codeanmeldung_fehl"] = f
+		}
 	}
 	tj, _ := a.DB.TrashedJobs(0)
 	tp, _ := a.DB.TrashedPlannings(0)

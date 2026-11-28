@@ -178,6 +178,7 @@ func loadBoot() (config.Bootstrap, error) {
 	if err := config.LoadFile(envFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return config.Bootstrap{}, fmt.Errorf("%s: %w", envFile, err)
 	}
+	config.PrepareDockerKeys(log.Printf)
 	return config.LoadBootstrap(), nil
 }
 

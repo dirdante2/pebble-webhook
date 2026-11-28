@@ -173,7 +173,7 @@ func (a *App) acceptHook(w http.ResponseWriter, r *http.Request, body []byte, de
 		return
 	}
 	if len(audio) > 0 {
-		path, err := a.saveAudio(j.ID, j.Mode, audio, audioMime, false)
+		path, err := a.saveAudio(j, audio, audioMime, false)
 		if err != nil {
 			logf("hook: Audio speichern: %v", err)
 			hookReply(w, http.StatusInsufficientStorage, "Speicher nicht verfügbar")
@@ -252,10 +252,11 @@ func audioExt(mimeType string) string {
 	return ".m4a"
 }
 
-// saveAudio schreibt die Aufnahme dauerhaft (fsync) unter MEDIA_DIR/<nutzer>/audio/<diktat|planung>/JJJJ/MM/<id>.<ext>.enc,
-// verschlüsselt mit dem Schlüssel des Nutzers. Aufnahmen aus der Web-App (web) heißen <id>-web.<ext>.enc, damit ein
+// saveAudio schreibt die Aufnahme dauerhaft (fsync) unter
+// MEDIA_DIR/<nutzer>/audio/<diktat|planung>/JJJJ/MM/<JJJJMMTT-HHMMSS>_<id>.<ext>.enc (Zeit der Aufnahme),
+// verschlüsselt mit dem Schlüssel des Nutzers. Aufnahmen aus der Web-App (web) heißen …_<id>-web.<ext>.enc, damit ein
 // Reimport sie nicht dem Ring zuschreibt.
-func (a *App) saveAudio(id, mode string, data []byte, mimeType string, web bool) (string, error) {
+func (a *App) saveAudio(j *store.Job, data []byte, mimeType string, web bool) (string, error) {
 	free, err := freeBytes(a.Cfg.MediaDir)
 	if err != nil {
 		return "", err
@@ -263,11 +264,12 @@ func (a *App) saveAudio(id, mode string, data []byte, mimeType string, web bool)
 	if free < a.Cfg.MinFreeBytes+uint64(len(data)) {
 		return "", fmt.Errorf("nur noch %d MB frei", free>>20)
 	}
-	dir := filepath.Join(a.audioRoot(), audioSub(mode), time.Now().Format("2006/01"))
+	at := audioTime(j)
+	dir := a.audioDir(web, j.Mode, at)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return "", err
 	}
-	name := id
+	name := at.Format(audioStampLayout) + audioStampSep + j.ID
 	if web {
 		name += webMark
 	}

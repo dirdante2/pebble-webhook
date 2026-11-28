@@ -9,6 +9,50 @@ Version numbers X.Y.Z:
 
 Own builds show X.Y.Z.A: **A** is a local build counter (one per deployed change, starting at 1 for every new X.Y.Z); it never appears in Git or releases, so one version can collect several changes.
 
+## [4.9.0] - 2026-11-28
+
+### New
+- Every recovery code field shows the date of the valid code.
+- New-address sign-in: account name first, then the code field with its date.
+- Failed recovery-code sign-ins (with account names) show up for admins on the status page.
+- Restoring a backup on a new install asks only for the system key code; the page compares the address with the backup's.
+- Docker: encryption keys in their own volume `/keys` (compose: `pebble-keys`); old `/config/keys` move there on start once mounted, otherwise a status warning.
+- Clear warning wherever a recovery or system code is shown: without it data or backups cannot be restored.
+- Recordings stored by source: `audio/pebble/…` (ring) and `audio/app/…` (web app), then type, year and month.
+- Recording file names start with the recording time to the second (`YYYYMMDD-HHMMSS_<id>…`); existing files are renamed on start.
+- E-mail inbox per user (IMAP, read only): mails become notes; optional list of allowed senders (empty = all).
+- User settings tab "E-mail": connection window (IMAP receive, SMTP send for later), connection test, allowed senders.
+- Shipments: order, shipping and delivery mails of any shop or carrier become parcels with their latest status.
+- Shipments as a tab in the history (open/done via the history toggle), tracking link per carrier, detail and edit page.
+- Every shipment article is a list item in group "Orders", one list per shop; ticking all items marks the shipment done.
+- Partial deliveries split into separate parcels; unclear mails change no status.
+- Mail pipeline: AI area "Read e-mail" (cheap model, falls back to short title) extracts the facts; decision model checks for manipulation and classifies order vs. note; then the main evaluation.
+- Suspicious mails are held until released; suspicious passages can be removed; the AI gets a warning.
+- Technical details show the decision model's answers and the e-mail check.
+- MCP tools `sendungen` (read) and `sendungen_melden` (create/update parcels, e.g. from any mailbox an agent reads).
+- Push channel "Shipments": delivered, ready for pickup, problem, delayed.
+- Shipments: unit price per item (MCP, mails, edit page).
+- `sendungen_melden`: field `details` (links, total, address, pickup …) as text; AI turns it into key facts and links of the note.
+- Tracking link from the details when carrier/number give none.
+- AI model filter (ratings, new price slider) can be saved as template per entry; weekly check suggests a better fitting model.
+- Model suggestions with Apply/Dismiss on the entry page, badge on the area page, push channel "AI models" (admins).
+
+### Changed
+- Key facts: label column only as wide as the longest label; a shipment's data is part of its note's key facts (no second table).
+- Shipments tab grouped by status: delivered, shipped, ordered, then done.
+- Shipment status chip coloured by status; red "overdue" when the expected day passed without a new status.
+- A shipment is a normal note (type "Shipment"): shown under "All", detail with technical details, done and trash like any note.
+- Follow-up mails attach to their shipment's note and are listed there instead of in the history.
+- Shipment list items carry the note number and start with the current status.
+- Type-specific fields live in own tables linked to the note: appointments (`appointments`), shipments (`shipments`).
+- Every note has a fixed type column (`art`: note, appointment, shipment, planning); history tabs and counters filter on it.
+
+### Fixed
+- History index covers follow-up mails and type: counters and neighbours read only the index (neighbours 280 → 37 ms on 39k entries).
+- Open appointments are read from the appointment table first (26 → 4 ms).
+- Search index rebuilds completely after many changes instead of deleting row by row (startup with 15k new notes: minutes → seconds).
+- Shipment backfill at startup only touches shipments without a note.
+
 ## [4.8.1] - 2026-11-28
 
 ### Changed

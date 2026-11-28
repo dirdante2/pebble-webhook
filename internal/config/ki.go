@@ -22,10 +22,11 @@ const (
 	AreaResearch   = "recherche"
 	AreaImage      = "bilder"
 	AreaDecision   = "entscheidung" // Entscheidungsmodelle (OpenRouter Decisions-API): Art der Notiz vorab
+	AreaMail       = "mail"         // E-Mail lesen: günstiges Modell zieht die Fakten aus einer Mail (ohne Eintrag: Kurztitel)
 )
 
 // AIAreas: alle Bereiche in der Reihenfolge der Oberfläche.
-var AIAreas = []string{AreaTranscribe, AreaTitle, AreaDictation, AreaResearch, AreaImage, AreaDecision}
+var AIAreas = []string{AreaTranscribe, AreaTitle, AreaMail, AreaDictation, AreaResearch, AreaImage, AreaDecision}
 
 // Besondere Einträge der Transkription (kein Zugang): Whisper auf diesem Server und der Text der Pebble-App.
 const (
@@ -65,6 +66,30 @@ type AIEntry struct {
 	Private bool `json:"datenschutz,omitempty"`
 	// Effort: Nachdenken des Modells – "" = Vorgabe, none = aus, low, medium, high.
 	Effort string `json:"aufwand,omitempty"`
+	// Template: gespeicherter Filter der Modellwahl (OpenRouter); wöchentlich geprüft, ein besser passendes Modell wird
+	// vorgeschlagen (nie selbst gewechselt).
+	Template *ModelTemplate `json:"vorlage,omitempty"`
+	// Dismissed: verworfener Vorschlag (Modell-ID) – bleibt aus, bis ein anderes Modell vorgeschlagen wird.
+	Dismissed string `json:"vorschlag_verworfen,omitempty"`
+}
+
+// ModelTemplate: Filter der Modellwahl – je Kennzahl mindestens n von 5 Punkten, Preisstufe höchstens n von 3 (0 = alle).
+type ModelTemplate struct {
+	Min      map[string]int `json:"filter,omitempty"`
+	PriceMax int            `json:"preis_max,omitempty"`
+}
+
+// Empty: kein Filter gesetzt.
+func (t *ModelTemplate) Empty() bool {
+	if t == nil {
+		return true
+	}
+	for _, n := range t.Min {
+		if n > 0 {
+			return false
+		}
+	}
+	return t.PriceMax <= 0
 }
 
 // Active: die genutzten Einträge eines Bereichs in ihrer Reihenfolge.
@@ -121,6 +146,9 @@ func (a *AI) HasWebSearch() bool {
 }
 
 var aiIDRe = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
+
+// metricRe: Schlüssel einer Kennzahl in der Vorlage der Modellwahl (intelligenz, token_je_s …).
+var metricRe = regexp.MustCompile(`^[a-z_]{1,40}$`)
 
 // parseAI liest KI_ZUGAENGE und KI_BEREICHE; fehlen beide, entstehen sie aus den früheren Einzel-Einstellungen.
 func parseAI(str func(k, def string) string) (AI, []string) {
@@ -288,6 +316,15 @@ func (a *AI) check() (errs []string) {
 			if acc != nil && (e.Model == "" || !modelRe.MatchString(e.Model)) {
 				errs = append(errs, label+i18n.T(": Modell fehlt oder ist ungültig"))
 			}
+			if t := e.Template; t != nil {
+				bad := t.PriceMax < 0 || t.PriceMax > 3
+				for k, n := range t.Min {
+					bad = bad || n < 0 || n > 5 || !metricRe.MatchString(k)
+				}
+				if bad {
+					errs = append(errs, label+i18n.T(": Vorlage der Modellwahl ist ungültig"))
+				}
+			}
 			if e.LimitMonth < 0 || math.IsNaN(e.LimitMonth) {
 				errs = append(errs, label+i18n.T(": Limit ist keine Zahl ab 0"))
 			}
@@ -331,7 +368,7 @@ func (a *AI) check() (errs []string) {
 
 // areaLabel: Name eines Bereichs in Meldungen.
 var areaLabel = map[string]string{AreaTranscribe: "Transkription", AreaTitle: "Kurztitel", AreaDictation: "Auswertung & Sortierung",
-	AreaResearch: "Webrecherche", AreaImage: "Bilder", AreaDecision: "Entscheidung"}
+	AreaResearch: "Webrecherche", AreaImage: "Bilder", AreaDecision: "Entscheidung", AreaMail: "E-Mail lesen"}
 
 // normalize: Lokale Einträge und Sondereinträge tragen keine Preise und kein Limit.
 func (a *AI) normalize() {

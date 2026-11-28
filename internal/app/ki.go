@@ -110,9 +110,14 @@ func (s *System) handleAI(w http.ResponseWriter, r *http.Request) {
 	if s.hasOpenRouter() {
 		out["openrouter_katalog"] = ensureORCatalog(r.Context(), s.DB, false)
 		// Bewertungen der Modelle (Artificial Analysis über pebble-admin), nur mit Statistik, höchstens alle 24 h neu.
-		if a := s.ensureModelAnalysis(r.Context()); a != nil {
+		a := s.ensureModelAnalysis(r.Context())
+		if a != nil {
 			out["modell_analyse"] = a
 		}
+		// Vorlagen der Modellwahl: offene Vorschläge und letzte Wochenprüfung.
+		out["modell_vorschlaege"] = s.modelSuggestions(loadedORCatalog(out["openrouter_katalog"]), a)
+		last, _ := s.DB.Get(templateCheckKey)
+		out["vorlagen_geprueft"] = last
 	}
 	out["entscheidung_fragen"] = map[string]any{"typ": decisionKinds, "inhalt": decisionContents}
 	writeJSON(w, 200, out)

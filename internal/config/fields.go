@@ -40,7 +40,10 @@ var personal = map[string]bool{"LANGUAGE": true, "TRIGGER_SINGLE": true, "TRIGGE
 	"JOPLIN_ENABLED": true, "JOPLIN_URL": true, "JOPLIN_EMAIL": true, "JOPLIN_PASSWORD": true, "JOPLIN_NOTEBOOK": true,
 	"LIST_DONE_ACTIVE_MINUTES": true, "VISIT_GAP_MINUTES": true, "NOTE_CONTEXT_MINUTES": true, "HISTORY_MIN_ENTRIES": true,
 	"MEMORY_TRAIN_ENTRIES": true, "MEMORY_REJECTED": true,
-	NotifyUpdates: true, NotifyQuestions: true, NotifyErrors: true, NotifySaved: true, NotifyAppointments: true, NotifyRing: true}
+	"MAIL_IMAP_HOST": true, "MAIL_IMAP_PORT": true, "MAIL_USER": true, "MAIL_PASSWORD": true, "MAIL_FOLDER": true,
+	"MAIL_SENDERS": true, "MAIL_INTERVAL_MINUTES": true, "MAIL_SINCE_DAYS": true,
+	"MAIL_SMTP_HOST": true, "MAIL_SMTP_PORT": true, "MAIL_SMTP_USER": true, "MAIL_SMTP_PASSWORD": true, "MAIL_FROM": true,
+	NotifyUpdates: true, NotifyQuestions: true, NotifyErrors: true, NotifySaved: true, NotifyAppointments: true, NotifyRing: true, NotifyShipments: true, NotifyModels: true}
 
 // Kanäle der Benachrichtigungen (Web-Push); je Nutzer einzeln an oder aus.
 const (
@@ -50,13 +53,15 @@ const (
 	NotifySaved        = "NOTIFY_SAVED"
 	NotifyAppointments = "NOTIFY_APPOINTMENTS"
 	NotifyRing         = "NOTIFY_RING"
+	NotifyShipments    = "NOTIFY_SHIPMENTS"
+	NotifyModels       = "NOTIFY_MODELS"
 )
 
 // Telemetry: anonyme Nutzungsstatistik an den Entwickler (für die ganze Installation, nur Admins schalten; Vorgabe an).
 const Telemetry = "TELEMETRY"
 
 // NotifyChannels: alle Kanäle in der Reihenfolge der Oberfläche.
-var NotifyChannels = []string{NotifyQuestions, NotifyErrors, NotifySaved, NotifyAppointments, NotifyRing, NotifyUpdates}
+var NotifyChannels = []string{NotifyQuestions, NotifyErrors, NotifySaved, NotifyAppointments, NotifyShipments, NotifyRing, NotifyUpdates, NotifyModels}
 
 func init() {
 	for i := range Fields {
@@ -150,12 +155,29 @@ var Fields = []Field{
 	{Key: "MEMORY_TRAIN_ENTRIES", Group: "Anzeige und Gedächtnis", Label: "Lernlauf: jüngste Einträge", Help: "So viele der jüngsten Einträge wertet der Lernlauf des Gedächtnisses aus.", Kind: "int", Default: "30"},
 	{Key: "MEMORY_REJECTED", Group: "Anzeige und Gedächtnis", Label: "Gedächtnis: gelöschte als „nicht erwünscht“", Help: "So viele gelöschte Gedächtnis-Einträge bekommt die KI als „nicht erwünscht“ mit.", Kind: "int", Default: "30"},
 
+	{Key: "MAIL_IMAP_HOST", Group: "E-Mail", Label: "IMAP-Server", Help: "Eigenes Postfach, aus dem Mails (nur erlaubter Absender, falls eingetragen) als Notizen und Sendungen übernommen werden. Leer = aus.", Kind: "text"},
+	{Key: "MAIL_IMAP_PORT", Group: "E-Mail", Label: "IMAP-Port", Help: "993 = TLS, sonst STARTTLS.", Kind: "int", Default: "993"},
+	{Key: "MAIL_USER", Group: "E-Mail", Label: "IMAP-Benutzer", Help: "Anmeldename am Postfach.", Kind: "text"},
+	{Key: "MAIL_PASSWORD", Group: "E-Mail", Label: "IMAP-Passwort", Help: "Passwort oder App-Passwort des Postfachs. Gelesen wird nur; Mails bleiben unverändert.", Kind: "secret"},
+	{Key: "MAIL_FOLDER", Group: "E-Mail", Label: "Ordner", Help: "Ordner im Postfach, der gelesen wird.", Kind: "text", Default: "INBOX"},
+	{Key: "MAIL_SENDERS", Group: "E-Mail", Label: "Erlaubte Absender", Help: "Komma-Liste aus Adressen oder Domains (amazon.de gilt auch für Subdomains). Mails anderer Absender werden übersprungen; leer = alle Mails.", Kind: "text"},
+	{Key: "MAIL_INTERVAL_MINUTES", Group: "E-Mail", Label: "Abruf alle (Minuten)", Help: "So oft wird das Postfach gelesen; 0 = nur von Hand.", Kind: "int", Default: "10"},
+	{Key: "MAIL_SINCE_DAYS", Group: "E-Mail", Label: "Erster Abruf: Tage zurück", Help: "Beim ersten Abruf werden Mails so vieler Tage übernommen.", Kind: "int", Default: "30"},
+
+	{Key: "MAIL_SMTP_HOST", Group: "E-Mail", Label: "SMTP-Server", Help: "Versand über dieses Konto (Funktion folgt). Leer = kein Versand.", Kind: "text"},
+	{Key: "MAIL_SMTP_PORT", Group: "E-Mail", Label: "SMTP-Port", Help: "465 = TLS, sonst STARTTLS (meist 587).", Kind: "int", Default: "587"},
+	{Key: "MAIL_SMTP_USER", Group: "E-Mail", Label: "SMTP-Benutzer", Help: "Leer = wie IMAP-Benutzer.", Kind: "text"},
+	{Key: "MAIL_SMTP_PASSWORD", Group: "E-Mail", Label: "SMTP-Passwort", Help: "Leer = wie IMAP-Passwort.", Kind: "secret"},
+	{Key: "MAIL_FROM", Group: "E-Mail", Label: "Absenderadresse", Help: "Adresse, mit der gesendet wird. Leer = SMTP-Benutzer.", Kind: "text"},
+
 	{Key: NotifyQuestions, Group: "Benachrichtigungen", Label: "Planungen und Rückfragen der KI", Help: "Push, wenn eine Planung fertig ist oder die KI etwas wissen will.", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
 	{Key: NotifyErrors, Group: "Benachrichtigungen", Label: "Fehler", Help: "Push, wenn eine Notiz oder Planung endgültig fehlschlägt.", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
 	{Key: NotifySaved, Group: "Benachrichtigungen", Label: "Gespeicherte Einträge", Help: "Push für jede fertig ausgewertete Notiz.", Kind: "choice", Default: "inaktiv", Choices: []string{"aktiv", "inaktiv"}},
 	{Key: NotifyAppointments, Group: "Benachrichtigungen", Label: "Termin-Erinnerungen", Help: "Push zu Terminen aus deinen Notizen.", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
+	{Key: NotifyShipments, Group: "Benachrichtigungen", Label: "Sendungen", Help: "Push, wenn ein Paket zugestellt, abholbereit, verspätet oder ein Problem gemeldet ist.", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
 	{Key: NotifyRing, Group: "Benachrichtigungen", Label: "Ring-Nutzung", Help: "Push bei 60, 80 und 95 % der Aufnahmezeit des Rings.", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
 	{Key: NotifyUpdates, Group: "Benachrichtigungen", Label: "Updates", Help: "Push, wenn eine neue Version bereitsteht (nur für Admins).", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
+	{Key: NotifyModels, Group: "Benachrichtigungen", Label: "KI-Modelle", Help: "Push, wenn die Wochenprüfung ein besser zur Vorlage passendes Modell findet (nur für Admins).", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
 
 	{Key: Telemetry, Group: "Statistik", Label: "Anonyme Statistik senden", Help: "Es werden nur anonyme Daten zur Gesamtnutzungszeit der Ringe gesendet. Dafür siehst du die Statistik aller Installationen, und die OpenRouter-KI-Modelle bekommen Metadaten wie Bewertungen.", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
 
@@ -182,10 +204,10 @@ func FieldByKey(key string) (Field, bool) {
 	return Field{}, false
 }
 
-// Private: persönliche Werte, die nie vom System geerbt werden – Zugangsdaten fremder Dienste (Joplin) und
+// Private: persönliche Werte, die nie vom System geerbt werden – Zugangsdaten fremder Dienste (Joplin, Postfach) und
 // persönliche Geheimnisse. Sonst nutzte ein Nutzer ohne eigene Werte den Zugang eines anderen.
 func (f Field) Private() bool {
-	return f.Personal && (f.Kind == "secret" || strings.HasPrefix(f.Key, "JOPLIN_"))
+	return f.Personal && (f.Kind == "secret" || strings.HasPrefix(f.Key, "JOPLIN_") || strings.HasPrefix(f.Key, "MAIL_"))
 }
 
 // EnvLocked: Geheimnisse des Systems (API-Schlüssel), die in der Umgebung gesetzt sind (Docker, env-Datei), gelten

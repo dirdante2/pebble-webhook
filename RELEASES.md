@@ -4,6 +4,32 @@ Summarised notes for **beta** and **stable** releases. Each section lists only w
 
 A tag `vX.Y.Z-stable` (stable; before 1.33.5 `vX.Y.Z`) or `vX.Y.Z-beta` (beta) needs a section `## [X.Y.Z]` or `## [X.Y.Z-beta]` here; the release workflow uses it as the release notes.
 
+## [4.9.0] - 2026-11-28
+
+### E-mail and shipments
+- E-mail inbox per user (IMAP, read only): mails become notes; optional allowed senders; settings tab "E-mail" with connection test.
+- Order, shipping and delivery mails become shipments with status, tracking link and articles as list items (group "Orders").
+- Shipments tab in the history grouped by status; overdue marker; push channel "Shipments".
+- Mail check: decision model flags manipulation; suspicious mails are held until released.
+- MCP tools `sendungen` and `sendungen_melden` (with price per item and free-text details).
+
+### AI models
+- Model filter saved as template per AI entry; weekly check suggests a better model (Apply/Dismiss, push channel "AI models").
+
+### Recovery codes and keys
+- Every recovery code field shows the date of the valid code.
+- New address: admin signs in with account name and recovery code; failed attempts are shown to admins.
+- Restoring a backup on a new install asks only for the system key code and compares the address with the backup's.
+- Clear warning wherever a code is shown: without it data or backups cannot be restored.
+- Docker: keys in their own volume `/keys` (`pebble-keys`); old `/config/keys` move there once mounted, otherwise a status warning.
+
+### Recordings
+- Stored by source (`audio/pebble`, `audio/app`), type, year and month; file names start with the recording time to the second. Existing files are renamed on start.
+
+### Notes
+- Every note has a fixed type (note, appointment, shipment, planning); appointments and shipments keep their fields in own tables.
+- Faster history counters, neighbours and appointment lookups; search index rebuilds in seconds.
+
 ## [4.8.1] - 2026-11-28
 
 ### Statistics
