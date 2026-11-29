@@ -88,6 +88,7 @@ const (
 const (
 	TokenHook         = "hook"
 	TokenAPI          = "api"
+	TokenAgent        = "agent" // Agent auf einem Server des Nutzers (nur Agent-Strom und -Ereignisse)
 	TokenICal         = "ical"
 	TokenOAuthAccess  = "oauth_access"
 	TokenOAuthRefresh = "oauth_refresh"

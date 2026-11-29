@@ -43,7 +43,7 @@ var personal = map[string]bool{"LANGUAGE": true, "TRIGGER_SINGLE": true, "TRIGGE
 	"MAIL_IMAP_HOST": true, "MAIL_IMAP_PORT": true, "MAIL_USER": true, "MAIL_PASSWORD": true, "MAIL_FOLDER": true,
 	"MAIL_SENDERS": true, "MAIL_INTERVAL_MINUTES": true, "MAIL_SINCE_DAYS": true,
 	"MAIL_SMTP_HOST": true, "MAIL_SMTP_PORT": true, "MAIL_SMTP_USER": true, "MAIL_SMTP_PASSWORD": true, "MAIL_FROM": true,
-	NotifyUpdates: true, NotifyQuestions: true, NotifyErrors: true, NotifySaved: true, NotifyAppointments: true, NotifyRing: true, NotifyShipments: true, NotifyModels: true}
+	NotifyUpdates: true, NotifyQuestions: true, NotifyErrors: true, NotifySaved: true, NotifyAppointments: true, NotifyRing: true, NotifyShipments: true, NotifyModels: true, NotifyAgent: true}
 
 // Kanäle der Benachrichtigungen (Web-Push); je Nutzer einzeln an oder aus.
 const (
@@ -55,13 +55,14 @@ const (
 	NotifyRing         = "NOTIFY_RING"
 	NotifyShipments    = "NOTIFY_SHIPMENTS"
 	NotifyModels       = "NOTIFY_MODELS"
+	NotifyAgent        = "NOTIFY_AGENT"
 )
 
 // Telemetry: anonyme Nutzungsstatistik an den Entwickler (für die ganze Installation, nur Admins schalten; Vorgabe an).
 const Telemetry = "TELEMETRY"
 
 // NotifyChannels: alle Kanäle in der Reihenfolge der Oberfläche.
-var NotifyChannels = []string{NotifyQuestions, NotifyErrors, NotifySaved, NotifyAppointments, NotifyShipments, NotifyRing, NotifyUpdates, NotifyModels}
+var NotifyChannels = []string{NotifyQuestions, NotifyErrors, NotifySaved, NotifyAppointments, NotifyShipments, NotifyRing, NotifyUpdates, NotifyModels, NotifyAgent}
 
 func init() {
 	for i := range Fields {
@@ -178,6 +179,7 @@ var Fields = []Field{
 	{Key: NotifyRing, Group: "Benachrichtigungen", Label: "Ring-Nutzung", Help: "Push bei 60, 80 und 95 % der Aufnahmezeit des Rings.", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
 	{Key: NotifyUpdates, Group: "Benachrichtigungen", Label: "Updates", Help: "Push, wenn eine neue Version bereitsteht (nur für Admins).", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
 	{Key: NotifyModels, Group: "Benachrichtigungen", Label: "KI-Modelle", Help: "Push, wenn die Wochenprüfung ein besser zur Vorlage passendes Modell findet (nur für Admins).", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
+	{Key: NotifyAgent, Group: "Benachrichtigungen", Label: "Agent", Help: "Push, wenn der Agent eine Freigabe braucht oder eine Aktion beendet.", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
 
 	{Key: Telemetry, Group: "Statistik", Label: "Anonyme Statistik senden", Help: "Es werden nur anonyme Daten zur Gesamtnutzungszeit der Ringe gesendet. Dafür siehst du die Statistik aller Installationen, und die OpenRouter-KI-Modelle bekommen Metadaten wie Bewertungen.", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
 

@@ -15,6 +15,12 @@
 #   --binary PATH       install a prebuilt binary (used by deploy/deploy.sh)
 #   --apply-request     run by pebble-webhook-update.service: install the version requested in the web app,
 #                       or restore a backup from BACKUP_DIR (data, settings and the version it was made with)
+#   --agent ADDRESS CODE
+#                       install only the agent for actions on this machine (not the server): pairs it with the
+#                       6-digit code from the web app (User → Agent → "Pair agent") and starts pebble-agent.service.
+#                       Needs Claude Code (claude) installed and signed in for that account.
+#   --agent-user NAME   account the agent runs as (default: the one calling sudo); its ~/.config/pebble-agent holds
+#                       the settings
 #
 # Running it again updates the program; data, settings and the env file stay untouched.
 set -euo pipefail
@@ -31,6 +37,9 @@ VERSION=""
 CHANNEL=""
 MODE="release"
 BINARY=""
+AGENT_URL=""
+AGENT_CODE=""
+AGENT_USER=""
 DATA_DIR="/var/lib/pebble-webhook"
 LIB_DIR="/usr/local/lib/pebble-webhook"
 REQUEST="$DATA_DIR/update-request"
@@ -47,6 +56,9 @@ while [ $# -gt 0 ]; do
         --source) MODE="source"; shift ;;
         --binary) MODE="binary"; BINARY="$2"; shift 2 ;;
         --apply-request) MODE="request"; shift ;;
+        --agent) AGENT_URL="${2:-}"; AGENT_CODE="${3:-}"; shift 3 || { echo "--agent needs ADDRESS and CODE" >&2; exit 2; }
+            [[ "$AGENT_CODE" =~ ^[0-9]{6}$ ]] || { echo "--agent: CODE has 6 digits" >&2; exit 2; } ;;
+        --agent-user) AGENT_USER="$2"; shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -221,6 +233,49 @@ case "$MODE" in
         ;;
 esac
 "$TMP/pebble-webhook" version >/dev/null
+
+# --- Agent only (--agent): program, pairing, systemd unit; nothing of the server. ---
+if [ -n "$AGENT_URL" ]; then
+    AU="${AGENT_USER:-${SUDO_USER:-}}"
+    { [ -n "$AU" ] && [ "$AU" != root ] && id "$AU" >/dev/null 2>&1; } \
+        || { echo "--agent-user NAME: the account the agent runs as (not root)" >&2; exit 1; }
+    AH="$(getent passwd "$AU" | cut -d: -f6)"
+    BIN=/usr/local/bin/pebble-webhook
+    if [ -f /etc/pebble-webhook/env ] && [ -x "$BIN" ]; then
+        echo "The server is installed here: the agent uses its program (updated together with the server)."
+    else
+        install -m 0755 "$TMP/pebble-webhook" "$BIN"
+    fi
+    runuser -u "$AU" -- "$BIN" agent koppeln "$AGENT_URL" "$AGENT_CODE"
+    cat > /etc/systemd/system/pebble-agent.service <<UNIT
+[Unit]
+Description=Agent for actions from the Pebble web app (claude -p with approvals)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$AU
+EnvironmentFile=$AH/.config/pebble-agent/env
+Environment=PATH=$AH/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=$AH/.config/pebble-agent/arbeit
+ExecStart=$BIN agent
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable pebble-agent >/dev/null 2>&1
+    systemctl restart pebble-agent
+    if ! runuser -u "$AU" -- env PATH="$AH/.local/bin:/usr/local/bin:/usr/bin:/bin" sh -c 'command -v claude' >/dev/null; then
+        echo "Note: claude (Claude Code) is missing for $AU – install it and sign in once (claude), then: systemctl restart pebble-agent"
+    fi
+    echo "Agent installed: pebble-agent.service (logs: journalctl -u pebble-agent -f)"
+    exit 0
+fi
 
 # --- 1b. database schema: going forward the program runs every migration step in order at start (also across
 #         skipped versions); going back only to a version that knows the database's schema (no database changes in

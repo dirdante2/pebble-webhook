@@ -78,8 +78,9 @@ type App struct {
 
 	audioKey []byte // Schlüssel der Aufnahmen (nil = Klartext, nur in Tests)
 
-	wake chan struct{}
-	hub  *hub
+	wake  chan struct{}
+	hub   *hub
+	agent agentLink // Verbindung des Agenten (agent.go)
 
 	joplinMu sync.Mutex
 

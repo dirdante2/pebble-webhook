@@ -490,6 +490,7 @@ func (a *App) Cleanup() {
 		logf("Aufnahmen bis 2.x: %v", err)
 	}
 	a.trashExpired()
+	a.pruneAgent()
 	a.scanAudio()
 	a.removeEmptyDirs(a.audioRoot())
 	a.cleanImages()

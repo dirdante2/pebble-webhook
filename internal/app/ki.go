@@ -119,7 +119,7 @@ func (s *System) handleAI(w http.ResponseWriter, r *http.Request) {
 		last, _ := s.DB.Get(templateCheckKey)
 		out["vorlagen_geprueft"] = last
 	}
-	out["entscheidung_fragen"] = map[string]any{"typ": decisionKinds, "inhalt": decisionContents}
+	out["entscheidung_fragen"] = map[string]any{"typ": append(append([]decisionOption{}, decisionKinds...), decisionAction), "inhalt": decisionContents}
 	writeJSON(w, 200, out)
 }
 

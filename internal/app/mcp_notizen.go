@@ -35,7 +35,7 @@ var mcpToolsNotes = []map[string]any{
 	},
 	{
 		"name":        "sendungen_melden",
-		"description": "Bestellungen und Pakete anlegen oder ihren Stand aktualisieren – z. B. nachdem du ein Postfach gelesen hast (Bestell-, Versand-, Zustell-, Abhol- oder Verspätungsmail). Je Paket ein Eintrag. Zuordnung: id (aus sendungen) > Sendungsnummer > Bestellnummer; sonst neue Sendung. Ein älterer Stand überschreibt keinen neueren. Erledigt setzt nur der Nutzer. Ist die Zuordnung nicht eindeutig, nennt die Antwort die Kandidaten: dann mit id oder neu=true erneut melden. Zugestellt, abholbereit, Problem und spätere Zustellung erzeugen eine Push-Benachrichtigung. Preise je Artikel in artikel[].preis, alle übrigen Angaben und Links in details mitgeben.",
+		"description": "Bestellungen und Pakete anlegen oder ihren Stand aktualisieren – z. B. nachdem du ein Postfach gelesen hast (Bestell-, Versand-, Zustell-, Abhol- oder Verspätungsmail). Je Paket ein Eintrag. Zuordnung: id (aus sendungen) > Sendungsnummer > Bestellnummer; sonst neue Sendung. Ein älterer Stand überschreibt keinen neueren. Erledigt setzt nur der Nutzer. Ist die Zuordnung nicht eindeutig, nennt die Antwort die Kandidaten: dann mit id oder neu=true erneut melden. Zugestellt, abholbereit, Problem und spätere Zustellung erzeugen eine Push-Benachrichtigung. Preise je Artikel in artikel[].preis, alle übrigen Angaben und Links in details mitgeben. Optional Produktfotos aus der Mail in bilder, damit man in der Notiz sieht, was bestellt wurde.",
 		"inputSchema": map[string]any{"type": "object", "required": []string{"pakete"}, "properties": map[string]any{
 			"pakete": map[string]any{"type": "array", "description": "Höchstens 50 Pakete", "items": map[string]any{"type": "object", "required": []string{"status"}, "properties": map[string]any{
 				"id":             map[string]any{"type": "string", "description": "Kennung einer bestehenden Sendung (aus sendungen), wenn bekannt"},
@@ -52,6 +52,9 @@ var mcpToolsNotes = []map[string]any{
 				"status_zeit": map[string]any{"type": "string", "description": "Zeitpunkt des Stands JJJJ-MM-TTTHH:MM (Ortszeit); leer = jetzt"},
 				"erwartet":    map[string]any{"type": "string", "description": "Voraussichtliche Zustellung JJJJ-MM-TT"},
 				"details":     map[string]any{"type": "string", "description": "Alles Weitere aus der Mail als Text, Links als vollständige URL: Sendungsverfolgung, Bestellung im Shop, Summe, Versandkosten, Lieferadresse, Abholort und -frist, Zahlart. Wird Eckdaten und Links der Notiz."},
+				"bilder": map[string]any{"type": "array", "description": "Optional, höchstens 4: Produktfotos aus der Mail (src des img-Tags, direkte Bildadresse .jpg/.png/.webp). Werden in der Notiz als Bild gespeichert. Keine Logos, Banner, Icons oder Tracking-Pixel.", "items": map[string]any{"type": "object", "required": []string{"url"}, "properties": map[string]any{
+					"url":   map[string]any{"type": "string", "description": "Vollständige Bildadresse"},
+					"titel": map[string]any{"type": "string", "description": "Artikelname, den das Bild zeigt"}}}},
 			}}},
 		}},
 	},
@@ -326,8 +329,9 @@ func firstNonEmpty(v ...string) string {
 func (a *App) mcpReportShipments(raw json.RawMessage) (string, error) {
 	var in struct {
 		Pakete []struct {
-			ID  string `json:"id"`
-			Neu bool   `json:"neu"`
+			ID     string      `json:"id"`
+			Neu    bool        `json:"neu"`
+			Bilder []shipImage `json:"bilder"`
 			mailPackage
 		} `json:"pakete"`
 	}
@@ -390,6 +394,9 @@ func (a *App) mcpReportShipments(raw json.RawMessage) (string, error) {
 		}
 		if strings.TrimSpace(pk.Details) != "" {
 			note += " · " + a.T("Details werden ausgewertet")
+		}
+		if n := a.addShipmentImages(sh, p.Bilder); n > 0 {
+			note += " · " + a.Tf("%d Bilder werden geladen", n)
 		}
 		fmt.Fprintf(&b, "%s [%s] %s: %s – %s\n", a.mcpNr(sh.JobID), sh.ID, firstNonEmpty(sh.Merchant, sh.Carrier, a.T("Sendung")), shipStatusName(a, sh.Status), note)
 	}

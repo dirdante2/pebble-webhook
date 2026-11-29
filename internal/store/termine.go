@@ -96,9 +96,10 @@ func jobArtStep(tx *sql.Tx, _ int64) error {
 	return nil
 }
 
-// artExpr: Art einer Notiz aus Eingabeweg und Zusatztabellen. Sendung vor Termin (eine Paketmail mit Liefertag
+// artExpr: Art einer Notiz aus Eingabeweg und Zusatztabellen (Aktion = Notiz mit Agent-Auftrag). Sendung vor Termin (eine Paketmail mit Liefertag
 // bleibt eine Sendung).
 const artExpr = `CASE WHEN mode = 'planung' THEN 'planung'
+	WHEN EXISTS (SELECT 1 FROM agent_tasks t WHERE t.job_id = jobs.id) THEN 'aktion'
 	WHEN EXISTS (SELECT 1 FROM shipments s WHERE s.job_id = jobs.id) THEN 'sendung'
 	WHEN EXISTS (SELECT 1 FROM appointments a WHERE a.job_id = jobs.id) THEN 'termin'
 	ELSE 'notiz' END`

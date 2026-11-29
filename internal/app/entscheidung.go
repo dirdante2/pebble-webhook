@@ -30,6 +30,8 @@ var (
 		{"termin", "Termin", "Etwas, das zu einem bestimmten Zeitpunkt passieren muss oder an das zu einer Zeit erinnert werden soll: Treffen, Arzt, Anruf, Abgabe, Frist, Geburtstag, Erinnerung mit Datum oder Uhrzeit."},
 		{"notiz", "Notiz", "Alles ohne festen Zeitpunkt: Gedanke, Information, Wunsch, etwas zum Merken, Sammeln oder Erledigen."},
 	}
+	// decisionAction: zusätzliche Antwort auf „typ“ für Admins mit eingerichtetem Agenten.
+	decisionAction = decisionOption{"aktion", "Aktion", "Ein Befehl an den Server-Agenten, jetzt etwas auf Servern, Containern, VMs oder Diensten zu tun oder zu prüfen: neu starten, Updates einspielen, Status, Speicherplatz oder Logs prüfen, Dienst reparieren. Keine Gedanken oder Aufgaben für später."}
 	decisionContents = []decisionOption{
 		{"film", "Film", "Ein Kinofilm oder Spielfilm."},
 		{"serie", "Serie", "Eine Fernseh- oder Streamingserie."},
@@ -153,12 +155,17 @@ func (a *App) sureList(ans map[string]openai.DecisionAnswer, byKey map[string]*s
 }
 
 // decideNote: Einordnung der Notiz vor der Auswertung (nil = kein Entscheidungsmodell eingerichtet oder keine Antwort).
-func (a *App) decideNote(ctx context.Context, jobID, text string) (*noteDecision, *float64) {
+// withAction: auch „Aktion“ (Befehl an den Agenten) als Typ anbieten.
+func (a *App) decideNote(ctx context.Context, jobID, text string, withAction bool) (*noteDecision, *float64) {
 	if a.AI.First(openai.AreaDecision) == nil {
 		return nil, nil
 	}
+	kinds, kindQ := decisionKinds, "Ist diese Sprachnotiz ein Termin oder eine Notiz?"
+	if withAction {
+		kinds, kindQ = append(append([]decisionOption{}, decisionKinds...), decisionAction), "Ist diese Sprachnotiz ein Termin, eine Notiz oder ein Befehl an den Server-Agenten (Aktion)?"
+	}
 	questions := map[string]openai.DecisionQuestion{
-		"typ":    {Type: "choice", Instructions: "Ist diese Sprachnotiz ein Termin oder eine Notiz?" + decisionData, Criteria: decisionCriteria(decisionKinds)},
+		"typ":    {Type: "choice", Instructions: kindQ + decisionData, Criteria: decisionCriteria(kinds)},
 		"inhalt": {Type: "choice", Instructions: "Worum geht es in dieser Sprachnotiz hauptsächlich?" + decisionData, Criteria: decisionCriteria(decisionContents)},
 	}
 	crit, byKey, err := a.listChoices()
@@ -194,6 +201,11 @@ func (d *noteDecision) sureNote() bool {
 	return d != nil && d.Typ == "notiz" && d.TypSicher >= d.MindestSicher
 }
 
+// sureAction: sicher ein Befehl an den Agenten.
+func (d *noteDecision) sureAction() bool {
+	return d != nil && d.Typ == "aktion" && d.TypSicher >= d.MindestSicher
+}
+
 // sureList: sicher gewählte Liste, nur bei einer sicheren Notiz.
 func (d *noteDecision) sureList() *store.List {
 	if !d.sureNote() {
@@ -209,6 +221,9 @@ func (d *noteDecision) hint() string {
 	}
 	if d.Typ == "termin" {
 		return "\n\nVorgabe des Entscheidungsmodells (nicht ändern): Dies ist ein Termin – art = \"termin\"."
+	}
+	if d.Typ == "aktion" {
+		return "\n\nVorgabe des Entscheidungsmodells (nicht ändern): Dies ist ein Befehl an den Server-Agenten – art = \"aktion\"."
 	}
 	out := "\n\nVorgabe des Entscheidungsmodells (nicht ändern): Dies ist kein Termin – art ist \"notiz\" oder \"listenpunkt\", nie \"termin\"."
 	if d.Inhalt != "" && d.InhaltSicher >= d.MindestSicher {

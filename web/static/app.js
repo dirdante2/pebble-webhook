@@ -584,6 +584,11 @@ const routen = [
   [/^\/admin\/nutzer\/einladung\/([0-9a-f]{16})$/, 'einladung', zeigeEinladung],
   [/^\/admin\/nutzer\/(\d+)\/code$/, 'neuEinladen', zeigeNeuEinladen],
   [/^\/admin\/nutzer\/(\d+)\/bearbeiten$/, 'nutzerBearbeiten', zeigeNutzerBearbeiten],
+  [/^\/konto\/agent$/, 'agent', zeigeAgent],
+  [/^\/konto\/agent\/koppeln$/, 'agentKoppeln', zeigeAgentKoppeln],
+  [/^\/konto\/agent\/einstellungen$/, 'agentEinstellungen', zeigeAgentEinstellungen],
+  [/^\/agent(\/neu|\/zugang)?$/, 'umzug', () => geheZu('/konto/agent', true)],
+  [/^\/agent\/([0-9a-f]{32})$/, 'agentAuftrag', zeigeAgentAuftrag],
 ];
 let aktuell = null;
 let aufraeumen = null;
@@ -940,7 +945,7 @@ async function zeigeSuche() {
   if (!gilt()) return;
   const zeile = (e) => {
     const [stand, klasse] = standText(e);
-    const art = e.termin ? terminArt(e.termin) : MODUS[e.modus] || e.modus;
+    const art = e.termin ? terminArt(e.termin) : e.aktion ? tx('Aktion') : MODUS[e.modus] || e.modus;
     // Je Suchwort seine Fundstelle (Titel steht schon markiert oben).
     const funde = (e.fundstellen || (e.fundstelle ? [e.fundstelle] : [])).filter((f) => f.text && f.feld !== 'Titel');
     return T`<a class="treffer" href="${e.typ === 'planung' ? '/planung/' : '/eintrag/'}${e.id}">
@@ -1032,7 +1037,7 @@ function karte(e) {
   const zu = istErledigt(e);
   const termin = t && !zu ? T`<div class="terminkarte${t.verpasst ? ' verpasst' : ''}"><span>${t.verpasst ? T('<span class="badge alarm">verpasst</span> ') : ''}${t.bestaetigt ? `${erledigtZeichen} ` : ''}${esc(terminZeit(t))}${t.ort ? ` · ${esc(t.ort)}` : ''}</span></div>` : ''; // Bestätigen per Wischen nach rechts
   return T`<a class="karte${neu}${t?.verpasst ? ' alarmkarte' : ''}${zu ? ' erledigt' : ''}" href="${planung ? '/planung/' : '/eintrag/'}${e.id}" ${kartenDaten(e)}>
-    <div class="zeile"><span>${nrHtml(e.nr)}${t ? T`<span class="badge termin">${terminArt(e.termin)}</span>` : e.sendungen ? T`<span class="badge termin">Sendung</span>` : T`<span class="badge ${esc(e.modus)}">${esc(MODUS[e.modus] || e.modus)}</span>${runde}`} ${planung && !zu ? planungZeichen(e.planung_status === 'offen') : ''}${e.liste ? T` <span class="badge liste">${esc(listenName(e.liste))}</span>${e.liste.erledigt && !zu ? ` ${erledigtZeichen}` : ''}` : ''}${e.doppelt ? T` <span class="badge doppelt">${e.doppelt.nr ? tx('Doppelt #{0}', e.doppelt.nr) : tx('Doppelt')}</span>` : ''}</span>
+    <div class="zeile"><span>${nrHtml(e.nr)}${t ? T`<span class="badge termin">${terminArt(e.termin)}</span>` : e.sendungen ? T`<span class="badge termin">Sendung</span>` : e.aktion ? T`<span class="badge termin">Aktion</span> ${agentBadge(e.aktion)}` : T`<span class="badge ${esc(e.modus)}">${esc(MODUS[e.modus] || e.modus)}</span>${runde}`} ${planung && !zu ? planungZeichen(e.planung_status === 'offen') : ''}${e.liste ? T` <span class="badge liste">${esc(listenName(e.liste))}</span>${e.liste.erledigt && !zu ? ` ${erledigtZeichen}` : ''}` : ''}${e.doppelt ? T` <span class="badge doppelt">${e.doppelt.nr ? tx('Doppelt #{0}', e.doppelt.nr) : tx('Doppelt')}</span>` : ''}</span>
       <span class="kartenzeit">${stand}<span class="leise">${kartenZeit(e.aufgenommen)}</span></span></div>
     <div class="titel">${esc(e.titel || tx('Ohne Titel'))}</div>
     ${e.besetzung && !zu ? T`<div class="besetzung klein">${esc(e.besetzung)}</div>` : ''}${zu ? '' : termin}${zu ? '' : e.sendungen ? sendungVorschau(e.sendungen) : vorschau}${!zu && (e.tags?.length || e.sendungen) ? T`<div class="tags">${(e.sendungen || []).map((s) => T`<span class="tagchip stand-${sendungKlasse(s)}"${sendungUeberfaellig(s) ? T` title="${esc(tx('Erwartet {0} – seitdem kein neuer Stand', sendungTag(s.erwartet)))}"` : ''}>${esc(s.status_name || s.status)}${sendungUeberfaellig(s) ? T` · ${tx('überfällig')}` : ''}</span>`).join('')}${(e.tags || []).map((t) => T`<span class="tagchip">${esc(t)}</span>`).join('')}</div>` : ''}${fehler}
@@ -1319,8 +1324,8 @@ async function zeigeAusgang() {
   };
 }
 
-const ARTEN = [['alles', tx('Alles')], ['diktat', tx('Notizen')], ['termin', SPRACHE === 'en' ? 'Dates' : 'Termine'] /* „Appointments“ passt nicht in die Leiste */, ['planung', tx('Planungen')], ['sendung', tx('Sendungen')], ['fragen', tx('Fragen')]];
-const passtArt = (e, art) => (art === 'alles' || (art === 'termin' ? !!e.termin : art === 'sendung' ? !!e.sendungen : art === 'diktat' ? e.modus === 'diktat' && !e.termin && !e.sendungen : e.modus === art));
+const ARTEN = [['alles', tx('Alles')], ['diktat', tx('Notizen')], ['termin', SPRACHE === 'en' ? 'Dates' : 'Termine'] /* „Appointments“ passt nicht in die Leiste */, ['planung', tx('Planungen')], ['sendung', tx('Sendungen')], ...((() => { try { return localStorage.getItem('agent-aktiv') === '1'; } catch { return false; } })() ? [['aktion', tx('Aktionen')]] : []), ['fragen', tx('Fragen')]];
+const passtArt = (e, art) => (art === 'alles' || (art === 'termin' ? !!e.termin : art === 'sendung' ? !!e.sendungen : art === 'aktion' ? !!e.aktion : art === 'diktat' ? e.modus === 'diktat' && !e.termin && !e.sendungen && !e.aktion : e.modus === art));
 const passt = (e, art, tags) => (art === 'fragen' ? e.fragen > 0 : passtArt(e, art) && tags.every((t) => (e.tags || []).includes(t)));
 // Gewählte Tags des Verlaufs (alle müssen passen); früher nur einer unter „verlauf-tag“.
 // Tag-Filter: Trichter in der Suchleiste, Dialog mit Mehrfachauswahl (nach Menge sortiert); alle gewählten müssen passen.
@@ -1901,7 +1906,27 @@ const eckdatenHtml = (liste, vorne = []) => {
 const linksHtml = (quellen) => (quellen?.length ? T`<ul class="links">${quellen.map((q) => (/^https?:\/\//.test(q.url) ? T`<li><a href="${esc(q.url)}" target="_blank" rel="noopener noreferrer">${esc(q.titel || q.url)}</a></li>` : T`<li>${esc(q.titel || q.url)}</li>`)).join('')}</ul>` : '');
 // Ein Block der Detailseite; ohne Inhalt entfällt er samt Überschrift.
 const block = (titel, inhalt, klasse = '') => (inhalt ? T`<section class="block ${klasse}"><h2>${titel}</h2>${inhalt}</section>` : '');
-const notizHtml = (text) => (text ? T`<div class="notiztext">${esc(text)}</div>` : '');
+// Fließtext mit Links: [Titel](url) und nackte URLs werden klickbar; nackte URLs zeigen nur den Host (gekürzt), die volle Adresse steht im Tooltip.
+const kurzUrl = (url) => { try { const u = new URL(url); const host = u.hostname.replace(/^www\./, ''); return (u.pathname.length > 1 || u.search || u.hash) ? `${host}/…` : host; } catch { return null; } };
+const textMitLinks = (text) => {
+  const s = String(text ?? '');
+  const muster = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|https?:\/\/[^\s<>"]+/g;
+  let aus = '', pos = 0, m;
+  while ((m = muster.exec(s))) {
+    let url = m[2] || m[0], rest = '', titel = m[1];
+    if (!m[2]) {
+      // Satzzeichen am Ende und unpaarige schließende Klammern gehören nicht zur Adresse.
+      while (/[.,;:!?)\]]$/.test(url) && !(url.endsWith(')') && (url.match(/\(/g) || []).length >= (url.match(/\)/g) || []).length)) { rest = url.slice(-1) + rest; url = url.slice(0, -1); }
+    }
+    const kurz = titel || kurzUrl(url);
+    aus += esc(s.slice(pos, m.index));
+    aus += kurz ? T`<a href="${esc(url)}" title="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(kurz)}</a>` : esc(url);
+    aus += esc(rest);
+    pos = m.index + m[0].length;
+  }
+  return aus + esc(s.slice(pos));
+};
+const notizHtml = (text) => (text ? T`<div class="notiztext">${textMitLinks(text)}</div>` : '');
 
 // Stand einer Planung in fester Reihenfolge: Eckdaten, Notiz, Details (Hintergrund, Tipps, Fragen), Quellen eingeklappt.
 function planHtml(plan, fragenKnopf = '') {
@@ -1954,7 +1979,8 @@ function eintragHtml(e, offline) {
   // Zustand nur, wenn er etwas sagt (läuft, Fehler, leer); „fertig“ ist der Normalfall.
   const meta = T`<span class="leise">${zeit(e.aufgenommen)}</span>${fertig ? '' : T` <span class="badge ${esc(e.status)}">${esc(STATUS[e.status] || e.status)}${e.schritt ? ` · ${esc(e.schritt)}` : ''}</span>`}`;
   const mitTags = e.tags && !e.planung && (e.modus === 'diktat' || e.modus === 'planung');
-  let html = mitTags ? tagVorschlaegeHtml(e, offline) : '';
+  let html = e.agent ? agentObenHtml(e.agent, offline) : '';
+  if (mitTags) html += tagVorschlaegeHtml(e, offline);
 
   const wann = e.loeschung ? T` Wird am ${zeit(e.loeschung)} automatisch gelöscht.` : '';
   if (e.status === 'leer') html += T`<div class="hinweis">Keine Sprache erkannt – vermutlich versehentlich ausgelöst.${wann}</div>`;
@@ -2021,12 +2047,13 @@ function eintragHtml(e, offline) {
   // Wiedergabe direkt unter dem Text; der Original-Wortlaut ist eingeklappt – offen nur, wenn es keinen bereinigten Text gibt.
   // Notizen zeigen das Gesagte schon als Text; der Original-Wortlaut liegt eingeklappt bei der Aufnahme – nur wenn er nicht schon oben steht.
   const obenText = e.modus === 'diktat' && !e.analyse?.notiz;
-  const wortlaut = obenText ? '' : e.transkript ? T`<details class="einklapp"${e.modus === 'planung' && !p?.plan?.notiz ? ' open' : ''}><summary>Original-Wortlaut</summary><div class="wortlaut">${esc(e.transkript)}</div></details>` : T('<p class="leise">Noch kein Transkript.</p>');
+  const wortlaut = obenText ? '' : e.transkript ? T`<details class="einklapp"${e.modus === 'planung' && !p?.plan?.notiz ? ' open' : ''}><summary>Original-Wortlaut</summary><div class="wortlaut">${textMitLinks(e.transkript)}</div></details>` : T('<p class="leise">Noch kein Transkript.</p>');
   // Notiz: Aufnahme und Wortlaut eingeklappt; Planungsrunde wie bisher.
-  const quelle = e.modus === 'diktat' ? T`<details class="einklapp quelle"><summary>Aufnahme und Wortlaut</summary>${aufnahme}${obenText ? '' : e.transkript ? T`<div class="wortlaut">${esc(e.transkript)}</div>` : ''}</details>`
+  const quelle = e.modus === 'diktat' ? T`<details class="einklapp quelle"><summary>Aufnahme und Wortlaut</summary>${aufnahme}${obenText ? '' : e.transkript ? T`<div class="wortlaut">${textMitLinks(e.transkript)}</div>` : ''}</details>`
     : block(tx('Audio dieser Runde'), aufnahme + wortlaut, 'quelle');
   if (p?.plan) html += planHtml(p.plan);
   if (e.modus === 'diktat') html += analyseHtml(e, quelle);
+  if (e.agent) html += agentLogHtml(e.agent, offline);
   else html += quelle;
   if (e.modus === 'diktat' && fertig && !e.analyse) html += T('<p class="leise">Keine Auswertung vorhanden.</p>');
 
@@ -2198,7 +2225,8 @@ async function zeigeEintrag(id) {
     if (!b || !e) return;
     const akt = b.dataset.akt;
     try {
-      if (akt === 'tag-ja' || akt === 'tag-nein') { b.disabled = true; await tagAktion(b, 'eintrag', e.id); await laden(); }
+      if (akt.startsWith('agent-')) { if (await agentKnopf(b)) await laden(); }
+      else if (akt === 'tag-ja' || akt === 'tag-nein') { b.disabled = true; await tagAktion(b, 'eintrag', e.id); await laden(); }
       else if (akt === 'verschieben') terminVerschieben(e, laden);
       else if (akt === 'teilen') await navigator.share({ title: e.titel, text: e.text });
       else if (akt === 'kopieren') { await navigator.clipboard.writeText(e.text); melde(tx('Text kopiert')); }
@@ -4670,7 +4698,7 @@ const statusReiter = (aktiv) => T`<nav class="btn-group unter reiter4" aria-labe
 
 // Reiter der Benutzereinstellungen (Buttongruppe wie unter Status).
 const kontoReiter = (aktiv) => T`<nav class="btn-group unter reiter4" aria-label="${esc(tx('Benutzer'))}">${[['konto', '/konto', tx('Übersicht')], ['pebble', '/pebble', tx('Pebble-App')],
-  ['benachrichtigungen', '/konto/benachrichtigungen', tx('Push')], ['kalender', '/konto/kalender', tx('Kalender')], ['email', '/konto/email', tx('E-Mail')], ['darstellung', '/konto/theme', tx('Theme')]]
+  ['benachrichtigungen', '/konto/benachrichtigungen', tx('Push')], ['kalender', '/konto/kalender', tx('Kalender')], ['email', '/konto/email', tx('E-Mail')], ['agent', '/konto/agent', tx('Agent')], ['darstellung', '/konto/theme', tx('Theme')]]
   .map(([n, href, text]) => T`<a class="btn${n === aktiv ? ' aktiv' : ''}" href="${href}"${n === aktiv ? ' aria-current="page"' : ''}>${text}</a>`).join('')}</nav>`;
 
 // Konfiguration: je Wert „?“ (Erklärung darunter ein-/ausklappen) und ✎ (eigene Bearbeitungsseite für diesen Wert).
@@ -4970,27 +4998,6 @@ function kiStreuen(liste, n) {
   if (liste.length <= n) return liste;
   return Array.from({ length: n }, (_, i) => liste[Math.floor((i * (liste.length - 1) + (n - 1) / 2) / (n - 1))]);
 }
-// Wie kiStreuen über die ganze Liste, aber stabil beim Filtern: passt ein gestreutes Modell nicht (z. B. speichert
-// Daten), rückt das nächstgelegene passende nach; schon gezeigte passende bleiben. Das gewählte Modell ist immer dabei
-// (es ersetzt das nach Preis nächste).
-function kiStreuenStabil(alle, passt, n, gewaehlt) {
-  const frei = alle.map((m, k) => k).filter((k) => passt(alle[k]));
-  if (frei.length <= n) return frei.map((k) => alle[k]);
-  const plaetze = kiStreuen(alle.map((m, k) => k), n);
-  const genommen = new Set(plaetze.filter((k) => passt(alle[k])));
-  const out = plaetze.map((k) => {
-    if (passt(alle[k])) return k;
-    const naechst = frei.filter((x) => !genommen.has(x)).sort((a, b) => Math.abs(a - k) - Math.abs(b - k))[0];
-    genommen.add(naechst);
-    return naechst;
-  });
-  const g = alle.findIndex((m) => m.id === gewaehlt);
-  if (g >= 0 && passt(alle[g]) && !out.includes(g)) {
-    const i = out.reduce((b, k, j) => (Math.abs(k - g) < Math.abs(out[b] - g) ? j : b), 0);
-    out[i] = g;
-  }
-  return [...new Set(out)].sort((a, b) => a - b).map((k) => alle[k]);
-}
 // Modelle des Bereichs zur Auswahl: gibt es Bewertungen für den Bereich, nur die bewerteten Modelle (das gewählte
 // bleibt dabei, auch ohne Bewertung); sonst der ganze Katalog.
 function kiKatalog(d, bereich, gewaehlt) {
@@ -5007,16 +5014,67 @@ function kiVorgabe(d, bereich) {
 }
 // Vorschlag der Wochenprüfung für diesen Eintrag (Server: modellvorlage.go), ohne verworfene und ohne das gewählte Modell.
 const kiVorschlag = (d, e) => (d.modell_vorschlaege || []).find((v) => v.eintrag === e.id && v.modell !== e.modell && v.modell !== e.vorschlag_verworfen);
-const KI_VORSCHLAG_GRUND = { fehlt: 'Das gewählte Modell gibt es bei OpenRouter nicht mehr.', passt_nicht: 'Das gewählte Modell erfüllt die Vorlage nicht mehr.', besser: 'Passt zur Vorlage und ist besser bewertet.' };
-function kiVorschlagHinweis(d, e) {
+const KI_VORSCHLAG_GRUND = { fehlt: 'Das gewählte Modell gibt es bei OpenRouter nicht mehr.', passt_nicht: 'Das gewählte Modell erfüllt die Vorlage nicht mehr.', besser: 'Passt zur Vorlage und steht nach „{0}“ ganz oben.' };
+// Sortierung der Modellwahl (wie sortMetric/better in modellvorlage.go): Qualität = erste Kennzahl des Bereichs, Preis =
+// günstigstes, sonst eine Kennzahl; gemessen vor nicht gemessen, bei Gleichstand das günstigere (Katalog ist nach Preis
+// aufsteigend). Das oberste passende Modell ist der Vorschlag („Automatisch“).
+const kiSortOptionen = (d, bereich) => [['qualitaet', 'Qualität'], ['preis', 'Preis'], ...kiFilterKennzahlen(d, bereich).slice(1).map((k) => [k, KI_KENNZAHLEN[k].name])];
+const kiSortName = (d, bereich, e) => tx((kiSortOptionen(d, bereich).find(([k]) => k === (e.sortierung || 'qualitaet')) || [, 'Qualität'])[1]);
+function kiSortiert(d, bereich, sort, liste) {
+  const ms = KI_BEWERTUNG[bereich]?.[1] || [];
+  const k = sort === 'preis' || !ms.length ? '' : ms.includes(sort) ? sort : ms[0];
+  const kat = d.openrouter_katalog?.bereiche?.[bereich] || [];
+  const platz = (m) => { const i = kat.findIndex((x) => x.id === m.id); return i < 0 ? kat.length : i; };
+  const wert = (m) => kiWerte(d, bereich, m.id)?.[k];
+  return [...liste].sort((a, b) => {
+    if (k && d.modell_analyse) {
+      const x = wert(a), y = wert(b);
+      if (x != null && y == null) return -1;
+      if (x == null && y != null) return 1;
+      if (x != null && x !== y) return KI_KENNZAHLEN[k]?.weniger ? x - y : y - x;
+    }
+    return platz(a) - platz(b);
+  });
+}
+// Vorlage aktiv = Filter oder Sortierung gewählt; nur dann prüft der Server und die Seite zeigt „Automatisch“.
+const kiVorlageAktiv = (e) => kiFilterAktiv(e) > 0 || !!e.sortierung;
+const kiVorlageAus = (e) => {
+  if (!kiVorlageAktiv(e)) return undefined;
+  const min = Object.fromEntries(Object.entries(e.filter || {}).filter(([, n]) => n > 0));
+  return { ...(Object.keys(min).length ? { filter: min } : {}), ...(kiPreisPos(e.preis_max) ? { preis_max: e.preis_max } : {}), ...(e.sortierung ? { sortierung: e.sortierung } : {}) };
+};
+// Modell, das die Vorlage wählen würde ('' = keine Vorlage oder nichts passt).
+function kiAutomatisch(d, bereich, e) {
+  if (!kiVorlageAktiv(e)) return '';
+  return kiSortiert(d, bereich, e.sortierung, kiKatalog(d, bereich, e.modell).filter(kiPasst(d, bereich, e, false)))[0]?.id || '';
+}
+// Preisstufe als $ $$ $$$ (Karte der Auswahl und Vergleich im Vorschlag).
+function kiPreisIcon(d, bereich, m) {
+  const n = kiPreisStufe(d, bereich, m.id), name = KI_STUFEN[n - 1] || '';
+  return T`<span class="kistufe" title="${esc(tx(name))}" aria-label="${esc(tx(name))}">${'<b>$</b>'.repeat(n)}${'<i>$</i>'.repeat(KI_STUFEN.length - n)}</span>`;
+}
+const kiKontext = (n) => (n >= 1e6 ? tx('{0} Mio. Tokens Kontext', (n / 1e6).toLocaleString(LOCALE, { maximumFractionDigits: 1 })) : tx('{0} Tsd. Tokens Kontext', Math.round(n / 1000)));
+// Eine Spalte des Vergleichs: Name, Schild/Preisstufe, Preis und Kontext, Punkte. Fehlt das Modell im Katalog, steht nur die ID.
+function kiVergleichSpalte(d, bereich, titel, id) {
+  const m = (d.openrouter_katalog?.bereiche?.[bereich] || []).find((x) => x.id === id);
+  if (!m) return T`<div class="kivergleichspalte"><span class="leise">${tx(titel)}</span><strong class="kiwahlname">${esc(id || '–')}</strong>
+    <span class="leise">${tx('nicht mehr bei OpenRouter')}</span></div>`;
+  return T`<div class="kivergleichspalte"><span class="leise">${tx(titel)}</span>
+    <span class="kivergleichkopf"><strong class="kiwahlname">${esc(m.name)}</strong><span class="kiwahlicons">${m.zdr ? T`<span class="kischild" title="${esc(tx('ohne Speicherung'))}" aria-label="${esc(tx('ohne Speicherung'))}">${KI_SCHILD}</span>` : ''}${kiPreisIcon(d, bereich, m)}</span></span>
+    <span class="leise">${esc(kiPreisText(m))}${m.kontext ? T` · ${esc(kiKontext(m.kontext))}` : ''}</span>
+    ${kiPunkte(d, bereich, m.id)}</div>`;
+}
+// Vorschlagskarte auf der Bereichsseite: Eintrag, Grund, Vergleich aktuell/vorgeschlagen, Übernehmen/Verwerfen/Ändern.
+function kiVorschlagKarte(d, bereich, e, seiteName) {
   const v = kiVorschlag(d, e);
   if (!v) return '';
-  return T`<div class="hinweis warn kivorschlag"><p><span class="badge in_arbeit">${tx('Vorschlag')}</span> <strong>${esc(v.name)}</strong> – ${esc(tx(KI_VORSCHLAG_GRUND[v.grund] || ''))}</p>
-    <div class="leiste"><button type="button" class="btn haupt klein" data-ki-uebernehmen="1">${tx('Übernehmen')}</button><button type="button" class="btn klein" data-ki-verwerfen="1">${tx('Verwerfen')}</button></div></div>`;
+  const grund = v.grund === 'besser' ? tx(KI_VORSCHLAG_GRUND.besser, kiSortName(d, bereich, e.vorlage || {})) : tx(KI_VORSCHLAG_GRUND[v.grund] || '');
+  return T`<div class="hinweis warn kivorschlag" data-vorschlag="${esc(e.id)}"><p><span class="badge in_arbeit">${tx('Vorschlag')}</span> <strong>${esc(kiEintragName(d, e))}</strong>: ${esc(v.name)} – ${esc(grund)}</p>
+    <div class="kivergleich">${kiVergleichSpalte(d, bereich, 'Aktuell', e.modell)}${kiVergleichSpalte(d, bereich, 'Vorschlag', v.modell)}</div>
+    <div class="leiste"><button type="button" class="btn haupt klein" data-ki-uebernehmen="1">${tx('Übernehmen')}</button><button type="button" class="btn klein" data-ki-verwerfen="1">${tx('Verwerfen')}</button><a class="btn klein" href="/status/ki/${seiteName}/${esc(e.zugang)}">${tx('Ändern')}</a></div></div>`;
 }
 function kiAuswahl(d, bereich, e, suche) {
   return T`<fieldset class="kiauswahl"><legend class="feldname">${tx('Modellwahl')}</legend>
-    ${kiVorschlagHinweis(d, e)}
     <label class="schalter"><input type="checkbox" data-datenschutz="1"${e.datenschutz ? ' checked' : ''}> ${tx('Datenschutz: nur Anbieter ohne Datenspeicherung')}</label>
     ${d.openrouter_katalog ? T`<div class="kisuchzeile"><input type="search" data-ki-suche="1" value="${esc(e.suche || '')}" placeholder="${esc(tx('Modell suchen …'))}" aria-label="${esc(tx('Modell suchen'))}" autocomplete="off" spellcheck="false">
       ${T`<button type="button" class="btn kifilterknopf${kiFilterAktiv(e) ? ' aktiv' : ''}" data-ki-filter="1" aria-expanded="${e.filterOffen ? 'true' : 'false'}" aria-controls="ke-filter" aria-label="${esc(tx('Filter'))}" title="${esc(tx('Filter'))}">${KI_FILTER_ICON}${kiFilterAktiv(e) ? T`<span class="kifilterzahl">${kiFilterAktiv(e)}</span>` : ''}</button>`}</div>
@@ -5027,7 +5085,7 @@ function kiAuswahl(d, bereich, e, suche) {
 // gemessenen Wert fallen bei gesetztem Schieber heraus), dazu Preisstufe „höchstens n von 3“. Als Vorlage gespeichert
 // prüft der Server ihn wöchentlich und schlägt ein besser passendes Modell vor (modellvorlage.go, gleiche Rechnung).
 const kiFilterKennzahlen = (d, bereich) => (d.modell_analyse && KI_BEWERTUNG[bereich] ? KI_BEWERTUNG[bereich][1].filter((k) => kiRang(d, bereich, k).length) : []);
-const kiFilterAktiv = (e) => Object.values(e.filter || {}).filter((n) => n > 0).length + (e.preis_max > 0 ? 1 : 0);
+const kiFilterAktiv = (e) => Object.values(e.filter || {}).filter((n) => n > 0).length + (kiPreisPos(e.preis_max) > 0 ? 1 : 0);
 // Preisstufe 1–3 nach Preisrang unter den Modellen zur Auswahl (0 = nicht im Katalog oder nur eines).
 function kiPreisStufe(d, bereich, id) {
   const liste = kiKatalog(d, bereich, id), k = liste.findIndex((m) => m.id === id);
@@ -5038,48 +5096,52 @@ function kiPasst(d, bereich, e, mitSuche) {
   const woerter = mitSuche ? (e.suche || '').toLowerCase().split(/\s+/).filter(Boolean) : [];
   const filter = Object.entries(e.filter || {}).filter(([, n]) => n > 0);
   return (m) => (!e.datenschutz || m.zdr)
-    && (!(e.preis_max > 0) || kiPreisStufe(d, bereich, m.id) <= e.preis_max)
+    && (!kiPreisPos(e.preis_max) || kiPreisStufe(d, bereich, m.id) <= e.preis_max)
     && filter.every(([k, n]) => { const v = kiWerte(d, bereich, m.id)?.[k]; return v != null && kiStufe(d, bereich, k, v) >= n; })
     && woerter.every((w) => T`${m.name} ${m.id}`.toLowerCase().includes(w));
 }
 const kiFilterTreffer = (d, bereich, e) => tx('{0} Modelle passen', kiKatalog(d, bereich, e.modell).filter(kiPasst(d, bereich, e, true)).length);
 const kiFilterWert = (n) => (n > 0 ? tx('mind. {0} von 5', n) : tx('alle'));
-const kiPreisWert = (n) => (n > 0 ? tx('höchstens {0} von 3', n) : tx('alle'));
+// Preis-Schieber: links alle, Mitte bis Mittel, rechts nur Günstig (gespeichert als preis_max 0/2/1; 3 = alle).
+const kiPreisPos = (n) => (n === 1 || n === 2 ? 3 - n : 0);
+const kiPreisWert = (n) => [tx('alle'), tx('bis Mittel'), tx('nur Günstig')][kiPreisPos(n)];
+// Hinweis unter dem Filter: Vorlage gespeichert und wann geprüft, sonst wozu sie dient.
+const kiVorlageStand = (d, e) => (kiVorlageAktiv(e)
+  ? T`${tx('Filter und Sortierung sind als Vorlage gespeichert: wöchentlich geprüft, ein besser passendes Modell wird auf der Bereichsseite vorgeschlagen.')} ${d.vorlagen_geprueft ? tx('Zuletzt geprüft am {0}.', new Date(d.vorlagen_geprueft).toLocaleDateString(LOCALE)) : tx('Noch nicht geprüft.')} <button type="button" class="btn klein" data-ki-pruefen="1">${tx('Jetzt prüfen')}</button>`
+  : tx('Filter oder Sortierung setzen: wird sofort als Vorlage gespeichert und wöchentlich geprüft.'));
 function kiFilterFeld(d, bereich, e) {
   return T`<div class="kifilter" id="ke-filter">
+    <div class="kifilterzeile"><label for="ke-sort">${tx('Sortierung')}</label>
+      <select id="ke-sort" data-ki-sort="1">${kiSortOptionen(d, bereich).map(([k, n]) => T`<option value="${k}"${k === (e.sortierung || 'qualitaet') ? ' selected' : ''}>${esc(tx(n))}</option>`).join('')}</select></div>
     ${kiFilterKennzahlen(d, bereich).map((k) => { const n = e.filter?.[k] || 0; return T`<div class="kifilterzeile">
       <label for="ke-min-${k}"><span class="kipunkteicon">${KI_KENNZAHLEN[k].icon}</span>${tx(KI_KENNZAHLEN[k].name)}</label>
       <input type="range" id="ke-min-${k}" data-ki-min="${k}" min="0" max="5" step="1" value="${n}" aria-valuetext="${esc(kiFilterWert(n))}">
       <output for="ke-min-${k}" data-ki-min-wert="${k}">${kiFilterWert(n)}</output></div>`; }).join('')}
     <div class="kifilterzeile"><label for="ke-preis"><span class="kipunkteicon kistufe"><b>$</b></span>${tx('Preis')}</label>
-      <input type="range" id="ke-preis" data-ki-preis="1" min="0" max="3" step="1" value="${e.preis_max || 0}" aria-valuetext="${esc(kiPreisWert(e.preis_max || 0))}">
+      <input type="range" id="ke-preis" data-ki-preis="1" min="0" max="2" step="1" value="${kiPreisPos(e.preis_max)}" aria-valuetext="${esc(kiPreisWert(e.preis_max || 0))}">
       <output for="ke-preis" data-ki-preis-wert="1">${kiPreisWert(e.preis_max || 0)}</output></div>
     ${d.modell_analyse ? '' : T`<p class="leise hilfe">${tx('Filter nach Bewertungen nur mit anonymer Statistik (Einstellungen → Statistik).')}</p>`}
-    <label class="schalter"><input type="checkbox" data-ki-vorlage="1"${e.vorlageAn ? ' checked' : ''}> ${tx('Als Vorlage speichern: wöchentlich prüfen und ein besser passendes Modell melden')}</label>
-    ${e.vorlageAn ? T`<p class="leise hilfe">${d.vorlagen_geprueft ? tx('Zuletzt geprüft am {0}.', new Date(d.vorlagen_geprueft).toLocaleDateString(LOCALE)) : tx('Noch nicht geprüft.')}
-      <button type="button" class="btn klein" data-ki-pruefen="1">${tx('Jetzt prüfen')}</button></p>` : ''}
+    <p class="leise hilfe kivorlagestand">${kiVorlageStand(d, e)}</p>
     <div class="kifilterfuss"><strong class="kifiltertreffer" aria-live="polite">${kiFilterTreffer(d, bereich, e)}</strong>
-      <button type="button" class="btn" data-ki-filter-weg="1"${kiFilterAktiv(e) ? '' : ' disabled'}>${tx('Zurücksetzen')}</button></div></div>`;
+      <button type="button" class="btn" data-ki-filter-weg="1"${kiVorlageAktiv(e) ? '' : ' disabled'}>${tx('Zurücksetzen')}</button></div></div>`;
 }
 function kiAuswahlListe(d, bereich, e) {
   const kat = d.openrouter_katalog;
   if (!kat) return T`<p class="hinweis warn">${tx('Modelle von OpenRouter noch nicht geladen – unter Anbieter „Prüfen“.')}</p>`;
   const alle = kiKatalog(d, bereich, e.modell);
-  const stufe = (m) => KI_STUFEN[kiPreisStufe(d, bereich, m.id) - 1] || '';
-  const kontext = (n) => (n >= 1e6 ? tx('{0} Mio. Tokens Kontext', (n / 1e6).toLocaleString(LOCALE, { maximumFractionDigits: 1 })) : tx('{0} Tsd. Tokens Kontext', Math.round(n / 1000)));
   const passend = alle.filter(kiPasst(d, bereich, e, false));
   const woerter = (e.suche || '').toLowerCase().split(/\s+/).filter(Boolean);
-  const gezeigt = woerter.length ? alle.filter(kiPasst(d, bereich, e, true)).slice(0, 10) : kiStreuenStabil(alle, kiPasst(d, bereich, e, false), 5, e.modell);
+  // Sortiert nach der Vorlage; ohne Suchtext die ersten 5 passenden (das gewählte bleibt dabei), mit Suchtext bis zu 10.
+  const sortiert = kiSortiert(d, bereich, e.sortierung, alle.filter(kiPasst(d, bereich, e, !!woerter.length)));
+  const gezeigt = woerter.length ? sortiert.slice(0, 10) : sortiert.slice(0, 5);
+  if (!woerter.length && sortiert.some((m) => m.id === e.modell) && !gezeigt.some((m) => m.id === e.modell)) gezeigt.push(sortiert.find((m) => m.id === e.modell));
+  const auto = kiAutomatisch(d, bereich, e);
   // Karte: Name links, rechts zwei feste Plätze – Schild (ohne Datenspeicherung, sonst leer) und Preisstufe als $ $$ $$$;
   // darunter Preis und Kontext. Das Optionsfeld ist unsichtbar, die gewählte Karte ist hervorgehoben.
-  const preisIcon = (m) => {
-    const n = KI_STUFEN.indexOf(stufe(m)) + 1;
-    return T`<span class="kistufe" title="${esc(tx(stufe(m)))}" aria-label="${esc(tx(stufe(m)))}">${'<b>$</b>'.repeat(n)}${'<i>$</i>'.repeat(KI_STUFEN.length - n)}</span>`;
-  };
   const zeile = (m) => T`<label class="kiwahl"><input type="radio" class="kiwahlradio" name="ke-auswahl" data-auswahl="${esc(m.id)}"${m.id === e.modell ? ' checked' : ''}>
-      <strong class="kiwahlname">${esc(m.name)}</strong>
-      <span class="kiwahlicons">${m.zdr ? T`<span class="kischild" title="${esc(tx('ohne Speicherung'))}" aria-label="${esc(tx('ohne Speicherung'))}">${KI_SCHILD}</span>` : '<span class="kischild"></span>'}${preisIcon(m)}</span>
-      <span class="kiwahlinfo leise">${esc(kiPreisText(m))}${m.kontext ? T` · ${esc(kontext(m.kontext))}` : ''}</span>
+      <strong class="kiwahlname">${esc(m.name)}${m.id === auto ? T` <span class="badge in_arbeit" title="${esc(tx('Würde die Vorlage wählen'))}">${tx('Automatisch')}</span>` : ''}</strong>
+      <span class="kiwahlicons">${m.zdr ? T`<span class="kischild" title="${esc(tx('ohne Speicherung'))}" aria-label="${esc(tx('ohne Speicherung'))}">${KI_SCHILD}</span>` : '<span class="kischild"></span>'}${kiPreisIcon(d, bereich, m)}</span>
+      <span class="kiwahlinfo leise">${esc(kiPreisText(m))}${m.kontext ? T` · ${esc(kiKontext(m.kontext))}` : ''}</span>
       ${kiPunkte(d, bereich, m.id)}</label>`;
   const gewaehlt = alle.find((m) => m.id === e.modell);
   return T`${e.datenschutz && e.modell && !gewaehlt?.zdr ? T`<p class="hinweis warn">${tx('Für das gewählte Modell ist keine Datenspeicherung ausgeschlossen – ein Modell unten wählen.')}</p>` : ''}
@@ -5211,7 +5273,7 @@ async function zeigeKIEintrag(seiteName, zugangId) {
   if (!alt) { seite.innerHTML = T`${statusReiter('ki')}<div class="hinweis schlecht">${tx('Unbekannter Eintrag.')}</div><div class="leiste"><a class="btn" href="${zurueck}">Zurück</a></div>`; return; }
   const e = { ...alt, websuche: [...(alt.websuche || [])] };
   // Gespeicherte Vorlage füllt den Filter vor.
-  if (e.vorlage) { e.filter = { ...(e.vorlage.filter || {}) }; e.preis_max = e.vorlage.preis_max || 0; e.vorlageAn = true; e.filterOffen = true; }
+  if (e.vorlage) { e.filter = { ...(e.vorlage.filter || {}) }; e.preis_max = kiPreisPos(e.vorlage.preis_max) ? e.vorlage.preis_max : 0; e.sortierung = e.vorlage.sortierung || ''; e.filterOffen = true; }
   const art = kiArt(d, d.zugaenge.find((x) => x.id === e.zugang));
   // Feste Auswahl ohne passendes Modell: Vorgabe des Bereichs samt Preisen.
   const auswahl = art?.modelle?.[bereich];
@@ -5243,8 +5305,30 @@ async function zeigeKIEintrag(seiteName, zugangId) {
     if (t.dataset.suche) { e.websuche = [...(e.websuche.includes('anbieter') ? ['anbieter'] : []), ...[...form.querySelectorAll('[data-suche]:checked')].map((c) => c.dataset.suche)]; male(); }
     else if (t.dataset.auswahl) { e.modell = t.dataset.auswahl; male(); }
     else if (t.dataset.datenschutz) { e.datenschutz = t.checked; male(); }
-    else if (t.dataset.kiVorlage) { e.vorlageAn = t.checked; male(); }
+    else if (t.dataset.kiSort) { e.sortierung = t.value; neuListe(); vorlageSpeichern(); }
+    else if (t.dataset.kiMin || t.dataset.kiPreis) vorlageSpeichern(); // Schieber losgelassen
   });
+  // Filter und Sortierung sind die Vorlage: jede Änderung wird sofort gespeichert (nur die Vorlage, übrige Felder erst
+  // mit „Speichern“), danach prüft der Server still neu (ohne Push) und die Seite zeigt den neuen Stand.
+  let vorlageKette = Promise.resolve();
+  const vorlageSpeichern = () => {
+    if (alt.neu) return; // neuer Eintrag: Vorlage geht mit „Speichern“
+    const vorlage = kiVorlageAus(e);
+    vorlageKette = vorlageKette.then(async () => {
+      try {
+        const i = alle.findIndex((x) => x.id === alt.id);
+        const { vorlage: _alt, ...ohne } = alle[i];
+        alle[i] = vorlage ? { ...ohne, vorlage } : ohne;
+        await kiSpeichereBereich(d, bereich, kiZuSpeichern(alle));
+        d.modell_vorschlaege = (await api('/api/ki/vorlagen-pruefen?still=1', { method: 'POST' })).vorschlaege;
+        d.vorlagen_geprueft = new Date().toISOString();
+      } catch (f) { melde(f.message); }
+      const st = form.querySelector('.kivorlagestand');
+      if (st) st.innerHTML = kiVorlageStand(d, e);
+      const weg = form.querySelector('[data-ki-filter-weg]');
+      if (weg) weg.disabled = !kiVorlageAktiv(e);
+    });
+  };
   // Suche und Filter der Modellwahl: nur Liste und Trefferzahl neu malen (Fokus bleibt), offline in den geladenen Daten.
   const neuListe = () => {
     const l = form.querySelector('.kiauswahlliste');
@@ -5264,7 +5348,7 @@ async function zeigeKIEintrag(seiteName, zugangId) {
       return;
     }
     if (t.dataset.kiPreis) {
-      e.preis_max = Number(t.value);
+      e.preis_max = Number(t.value) ? 3 - Number(t.value) : 0;
       const w = form.querySelector('[data-ki-preis-wert]');
       if (w) w.textContent = kiPreisWert(e.preis_max);
       t.setAttribute('aria-valuetext', kiPreisWert(e.preis_max));
@@ -5279,18 +5363,14 @@ async function zeigeKIEintrag(seiteName, zugangId) {
   });
   form.addEventListener('click', async (ev) => {
     if (ev.target.closest('[data-ki-filter]')) { e.filterOffen = !e.filterOffen; male(); form.querySelector('[data-ki-filter]')?.focus(); return; }
-    if (ev.target.closest('[data-ki-filter-weg]')) { e.filter = {}; e.preis_max = 0; male(); return; }
-    // Vorschlag: Übernehmen wählt das Modell, Verwerfen merkt es sich – beides speichert gleich.
-    const v = kiVorschlag(d, e);
-    if (v && ev.target.closest('[data-ki-uebernehmen]')) { e.modell = v.modell; delete e.vorschlag_verworfen; form.requestSubmit(); return; }
-    if (v && ev.target.closest('[data-ki-verwerfen]')) { e.vorschlag_verworfen = v.modell; form.requestSubmit(); return; }
+    if (ev.target.closest('[data-ki-filter-weg]')) { e.filter = {}; e.preis_max = 0; e.sortierung = ''; male(); vorlageSpeichern(); return; }
     const p = ev.target.closest('[data-ki-pruefen]');
     if (p) {
       p.disabled = true;
       try {
         d.modell_vorschlaege = (await api('/api/ki/vorlagen-pruefen', { method: 'POST' })).vorschlaege;
         d.vorlagen_geprueft = new Date().toISOString();
-        melde(kiVorschlag(d, e) ? tx('Geprüft – ein Vorschlag liegt vor') : tx('Geprüft – kein besseres Modell'));
+        melde(kiVorschlag(d, e) ? tx('Geprüft – Vorschlag auf der Bereichsseite') : tx('Geprüft – kein besseres Modell'));
         male();
       } catch (f) { p.disabled = false; melde(f.message); }
       return;
@@ -5310,10 +5390,9 @@ async function zeigeKIEintrag(seiteName, zugangId) {
     fehler.hidden = true;
     knopf.disabled = true;
     try {
-      const { suche: _, filter: _f, filterOffen: _o, preis_max: _p, vorlageAn: _v, vorlage: _alt, ...eintrag } = e;
-      // Vorlage: nur gesetzte Schieber; ohne Schieber oder abgeschaltet keine Vorlage.
-      const min = Object.fromEntries(Object.entries(e.filter || {}).filter(([, n]) => n > 0));
-      if (e.vorlageAn && kiFilterAktiv(e)) eintrag.vorlage = { ...(Object.keys(min).length ? { filter: min } : {}), ...(e.preis_max > 0 ? { preis_max: e.preis_max } : {}) };
+      const { suche: _, filter: _f, filterOffen: _o, preis_max: _p, sortierung: _s, vorlage: _alt, ...eintrag } = e;
+      const vorlage = kiVorlageAus(e); // nur gesetzte Schieber und gewählte Sortierung; sonst keine Vorlage
+      if (vorlage) eintrag.vorlage = vorlage;
       await kiSpeichereBereich(d, bereich, kiZuSpeichern(alle.map((x) => (x.id === e.id ? { ...eintrag, neu: false } : x))), whisper ? einstellungsWerte(form) : {});
       geheZu(zurueck, true);
     } catch (f) {
@@ -5414,6 +5493,7 @@ async function zeigeKIBereich(seiteName) {
   const wert = (f) => esc(f.art === 'choice' ? wahlText(f, f.wert) : f.wert || '–');
   seite.innerHTML = T`${statusReiter('ki')}${krumen([[tx('KI'), '/status/ki'], [tx(s.titel)]])}<h1>${esc(tx(s.titel))}</h1>
     <p class="leise">${esc(tx(s.text))} ${tx('Der erste erledigt es; scheitert er oder ist sein Monatslimit erreicht, übernimmt der nächste. Einträge ziehen, um sie zu ordnen oder unter „Inaktiv“ abzuschalten; tippen öffnet sie.')}</p>
+    ${alle.map((e) => kiVorschlagKarte(d, s.bereich, e, seiteName)).join('')}
     ${alle.length ? T`<ol class="kireihe" id="ki-reihe">${maleReihe()}</ol>`
       : T`<p class="leise">${tx('Kein passender Anbieter')} – <a href="/status/ki/zugaenge">${tx('Anbieter anlegen')}</a></p>`}
     ${s.bereich === 'entscheidung' && d.entscheidung_fragen ? T`<h3>${tx('Fragen an das Modell')}</h3><div class="karte konfliste">
@@ -5447,6 +5527,25 @@ async function zeigeKIBereich(seiteName) {
       },
     });
   }
+  // Vorschlag: Übernehmen wählt das Modell, Verwerfen merkt es sich – beides speichert sofort.
+  seite.onclick = (ev) => {
+    const karte = ev.target.closest('[data-vorschlag]');
+    const ja = ev.target.closest('[data-ki-uebernehmen]'), nein = ev.target.closest('[data-ki-verwerfen]');
+    if (!karte || (!ja && !nein)) return;
+    const e = reihe.find((x) => !x.trenner && x.id === karte.dataset.vorschlag), v = e && kiVorschlag(d, e);
+    if (!v) return;
+    karte.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    if (ja) { e.modell = v.modell; delete e.vorschlag_verworfen; } else e.vorschlag_verworfen = v.modell;
+    const liste = kiZuSpeichern(stand());
+    kette = kette.then(async () => {
+      try {
+        await kiSpeichereBereich(d, s.bereich, liste);
+      } catch (f) {
+        melde(f.message);
+      }
+      if (aktuell?.name === 'kiBereich') await zeigeKIBereich(seiteName);
+    });
+  };
   aufraeumen = () => { seite.onclick = null; };
 }
 
@@ -7133,7 +7232,7 @@ function maleMenue() {
   const link = (k, x) => (x.knopf ? T`<button type="button" class="${k} mehr" ${x.knopf}><span>${esc(x.name)}</span></button>` : x.leer && !x.an ? T`<span class="${k} gesperrt" aria-disabled="true"><span>${esc(x.name)}</span>${x.extra || ''}</span>` : linkAktiv(k, x));
   const linkAktiv = (k, x) => T`<a class="${k}${x.an ? ' aktiv' : ''}" href="${x.href}"${x.setze ? T` data-setze="${x.setze[0]}" data-wert="${esc(x.setze[1])}"` : ''}${x.an ? ' aria-current="page"' : ''}><span>${esc(x.name)}</span>${x.extra || ''}</a>`;
   // Fuß: Nutzung, Name (führt zu den Benutzereinstellungen) mit Abmelden rechts, Version und Spenden.
-  const nutzerSeiten = ['pebble', 'konto', 'zugangCode', 'geraetNeu', 'mcp', 'tokenNeu', 'kalender', 'email', 'benachrichtigungen', 'darstellung'];
+  const nutzerSeiten = ['agent', 'agentKoppeln', 'agentEinstellungen', 'agentAuftrag', 'pebble', 'konto', 'zugangCode', 'geraetNeu', 'mcp', 'tokenNeu', 'kalender', 'email', 'benachrichtigungen', 'darstellung'];
   const nutzerAktiv = nutzerSeiten.includes(name);
   nav.innerHTML = T`${teile.map((t) => T`<div class="menuegruppe">${link('menuehaupt', { ...t, an: bereich === t.id })}${t.unter.map((u) => link('menueunter', u)).join('')}</div>`).join('')}
     <div class="menuefuss">${ringBalkenHtml()}
@@ -7173,7 +7272,7 @@ menue.addEventListener('click', async (e) => {
 });
 
 // Offene Gedächtnis-Vorschläge: Zahl an „Gedächtnis“ im Menü, Punkt am Menüknopf.
-let offeneVorschlaege = 0;
+let offeneVorschlaege = 0, agentFreigaben = 0;
 const vorschlagZahl = () => (offeneVorschlaege ? ` (${offeneVorschlaege})` : '');
 // Neue Version (Hintergrund-Prüfung alle 4 h): Punkt am Menüknopf, Pfeil an „Updates“, Hinweiskarte auf der Statusseite.
 let neueVersion = '', papierkorbZahl = 0, audioFehler = 0, appVersion = lokal('app-version'), appKanal = lokal('app-kanal');
@@ -7288,6 +7387,8 @@ async function ladeZaehler() {
       } catch { /* nur Anzeige */ }
     }
     offeneVorschlaege = z.vorschlaege || 0;
+    agentFreigaben = z.agent_freigaben || 0;
+    try { localStorage.setItem('agent-aktiv', z.agent ? '1' : '0'); } catch { /* nur Anzeige */ }
     neueVersion = z.update || '';
     papierkorbZahl = z.papierkorb || 0;
     audioFehler = z.audio_unbekannt || 0;
@@ -7395,6 +7496,194 @@ async function zeigeSendungBearbeiten(id) {
       geheZu(T`/eintrag/${s.notiz}`, true);
     } catch (f) { ev.target.disabled = false; melde(f.message); }
   };
+}
+
+// ---------- Agent (nur Admins): Aktionen – Notizen, die ein KI-Agent auf einem eigenen Server ausführt ----------
+
+const AGENT_STAND = { wartet: ['Wartet', 'neutral'], laeuft: ['Läuft', 'in_arbeit'], freigabe: ['Freigabe nötig', 'in_arbeit'], fertig: ['Fertig', 'fertig'], fehler: ['Fehler', 'fehler'], abgebrochen: ['Abgebrochen', 'fehler'] };
+const agentBadge = (stand) => { const [n, k] = AGENT_STAND[stand] || [stand, 'neutral']; return T`<span class="badge ${k}">${esc(tx(n))}</span>`; };
+const agentUhr = (ms) => new Date(ms).toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const agentVerbindung = (d) => (d.verbunden ? T`<div class="hinweis gut">${esc(tx('Agent verbunden'))}${d.seit ? T` · ${esc(tx('seit {0}', zeit(d.seit)))}` : ''}</div>`
+  : d.zugang ? T`<div class="hinweis warn">${esc(tx('Agent offline – Aufträge warten, bis er sich verbindet.'))}${d.zugang.zuletzt ? T` ${esc(tx('Zuletzt gesehen {0}', zeit(d.zugang.zuletzt)))}` : ''}</div>`
+    : T`<div class="hinweis warn">${esc(tx('Noch kein Agent eingerichtet.'))}</div>`);
+
+function agentEreignis(e, offen) {
+  const uhr = T`<span class="leise agentuhr">${agentUhr(e.zeit)}</span>`;
+  switch (e.art) {
+    case 'start': return T`<div class="agentzeile leise">${uhr} ${esc(tx('Gestartet'))}</div>`;
+    case 'text': return T`<div class="agentzeile">${uhr}<div class="agentmd">${md(e.text)}</div></div>`;
+    case 'werkzeug': return T`<div class="agentzeile">${uhr} <code class="agentwerkzeug">${esc(e.text)}</code></div>`;
+    case 'ausgabe': return T`<pre class="agentausgabe">${esc(e.text)}</pre>`;
+    case 'weiter': return T`<div class="agentzeile leise">${uhr} ${esc(e.text)}</div>`;
+    case 'freigabe': return T`<div class="hinweis warn agentfreigabe"><p>${uhr} <span class="badge in_arbeit">${esc(tx('Freigabe'))}</span></p>
+      <pre class="agentausgabe">${esc(e.text)}</pre>
+      ${e.entscheidung ? T`<p>${e.entscheidung === 'erlaubt' ? T`<span class="badge fertig">${esc(tx('Freigegeben'))}</span>` : T`<span class="badge fehler">${esc(tx('Abgelehnt'))}</span>`} <span class="leise">${agentUhr(e.entschieden)}</span></p>`
+        : offen ? T`<div class="leiste"><button type="button" class="btn haupt klein" data-akt="agent-entscheid" data-freigabe="${esc(e.freigabe)}" data-wert="erlaubt">${esc(tx('Freigeben'))}</button><button type="button" class="btn klein gefahr" data-akt="agent-entscheid" data-freigabe="${esc(e.freigabe)}" data-wert="abgelehnt">${esc(tx('Ablehnen'))}</button></div>`
+          : T`<p class="leise">${esc(tx('Nicht entschieden'))}</p>`}</div>`;
+    case 'ende': return T`<div class="hinweis gut">${uhr}<div class="agentmd">${md(e.text)}</div></div>`;
+    case 'fehler': return T`<div class="hinweis schlecht">${uhr} ${esc(e.text)}</div>`;
+    case 'abgebrochen': return T`<div class="hinweis">${uhr} ${esc(e.text || tx('Abgebrochen'))}</div>`;
+    default: return '';
+  }
+}
+
+// Aktion in der Notiz, oben: Stand, offene Freigaben, Ergebnis bzw. Fehler, Abbrechen.
+function agentObenHtml(d, offline) {
+  const t = d.auftrag;
+  const offen = !['fertig', 'fehler', 'abgebrochen'].includes(t.stand);
+  const freigaben = d.ereignisse.filter((x) => x.art === 'freigabe' && !x.entscheidung && t.stand === 'freigabe');
+  const ende = d.ereignisse.filter((x) => ['ende', 'fehler', 'abgebrochen'].includes(x.art)).pop();
+  return T`<div class="agentblock"><h2>Aktion ${agentBadge(t.stand)}${t.kosten ? T` <span class="leise">${esc(t.kosten.toFixed(2))} $</span>` : ''}</h2>
+    ${offen && !d.verbunden ? T`<div class="hinweis warn">${esc(tx('Agent offline – Aufträge warten, bis er sich verbindet.'))}</div>` : ''}
+    ${t.stand === 'wartet' && d.verbunden ? T`<p class="leer">${esc(tx('Wartet auf den Agenten …'))}</p>` : ''}
+    ${t.stand === 'laeuft' ? T`<p class="leise">${esc(tx('Agent arbeitet …'))}</p>` : ''}
+    ${freigaben.map((e) => agentEreignis(e, !offline)).join('')}
+    ${ende ? agentEreignis(ende, false) : ''}
+    ${offen && !offline ? T`<div class="leiste"><button type="button" class="btn gefahr klein" data-akt="agent-abbrechen" data-auftrag="${t.id}">${esc(tx('Aktion abbrechen'))}</button></div>` : ''}</div>`;
+}
+
+// Aktion in der Notiz, unten zugeklappt: Auftrag an den Agenten und das ganze Ausführungsprotokoll.
+function agentLogHtml(d, offline) {
+  const t = d.auftrag;
+  // Die Zusammenfassung am Ende steht schon im Ergebnis, nicht doppelt als letzte Textzeile.
+  const ev = d.ereignisse.filter((x) => !(x.art === 'text' && t.ergebnis && x.text.trim() === t.ergebnis.trim()) && !['ende', 'fehler', 'abgebrochen'].includes(x.art));
+  if (!ev.length && !offline && ['fertig', 'fehler', 'abgebrochen'].includes(t.stand)) return T`<p class="leise">${esc(tx('Ausführungsprotokoll nach 7 Tagen gelöscht.'))}</p>`;
+  return T`<details class="einklapp agentprotokoll"><summary>Ausführungsprotokoll (${ev.length})</summary>
+    <h3>${esc(tx('Auftrag an den Agenten'))}</h3><div class="agenttext">${esc(t.text)}</div>
+    <div class="agentlog">${ev.map((e) => agentEreignis(e, false)).join('')}</div></details>`;
+}
+
+// Knöpfe des Blocks (Notiz und frühere Auftragsseite); true = behandelt.
+async function agentKnopf(b) {
+  if (b.dataset.akt === 'agent-entscheid') {
+    b.closest('.leiste').querySelectorAll('button').forEach((k) => { k.disabled = true; });
+    await api(`/api/agent/freigaben/${b.dataset.freigabe}`, { method: 'POST', body: { entscheidung: b.dataset.wert } });
+    return true;
+  }
+  if (b.dataset.akt === 'agent-abbrechen') {
+    if (!confirm(tx('Aktion abbrechen? Ein laufender Schritt wird beendet.'))) return true;
+    b.disabled = true;
+    await api(`/api/agent/auftraege/${b.dataset.auftrag}/abbrechen`, { method: 'POST' });
+    return true;
+  }
+  return false;
+}
+
+// Benutzer → Agent: Verbindung, Kopplung, Einstellungen und die Aktionen der letzten 7 Tage.
+async function zeigeAgent() {
+  seite.innerHTML = T('<p class="leer">Lädt …</p>');
+  const laden = async () => {
+    const d = await api('/api/agent');
+    if (aktuell?.name !== 'agent') return;
+    const st = d.einstellungen;
+    const wert = (v) => (v === '' || v == null ? T`<span class="leise">–</span>` : esc(v));
+    seite.innerHTML = T`${kontoReiter('agent')}<h1>Agent</h1>
+      <p class="leise">Aktionen sind Notizen mit einem Befehl an deinen Server, z. B. „starte Container 137 neu“ oder „spiel Updates ein“. Ein Agent auf deinem Server führt sie aus; lesende Schritte sofort, Neustarts, Updates und Änderungen erst nach deiner Freigabe in der Notiz.</p>
+      ${d.zugang ? agentVerbindung(d) : ''}
+      ${d.zugang ? T`<div class="karte"><div class="zeile"><span><strong>${esc(d.zugang.name || tx('Agent'))}</strong></span></div>
+          <div class="leise">${esc(tx('gekoppelt {0}', zeit(d.zugang.angelegt)))}${d.zugang.zuletzt ? ` · ${esc(tx('zuletzt benutzt {0}', zeit(d.zugang.zuletzt)))}` : ''}</div></div>
+        <div class="leiste"><a class="btn" href="/konto/agent/koppeln">${esc(tx('Neu koppeln'))}</a><button type="button" class="btn gefahr" data-weg>${esc(tx('Agent entfernen'))}</button></div>`
+        : T`<h2>Einrichten</h2><ol>
+          <li>Auf dem Server, der die Befehle ausführen soll: Claude Code installieren und einmal anmelden (<code>claude</code>).</li>
+          <li>Hier „Agent koppeln“ antippen – die Seite zeigt den Befehl mit Code.</li>
+          <li>Den Befehl auf dem Server ausführen; danach steht der Agent hier als verbunden.</li></ol>
+        <div class="leiste"><a class="btn haupt" href="/konto/agent/koppeln">${esc(tx('Agent koppeln'))}</a></div>`}
+      <h2>Einstellungen <a class="konfedit" href="/konto/agent/einstellungen" aria-label="${esc(tx('Einstellungen bearbeiten'))}">${STIFT}</a></h2>
+      <dl class="agentwerte"><dt>Umgebung</dt><dd class="agenttext">${wert(st.kontext)}</dd>
+        <dt>Zeitlimit je Aktion</dt><dd>${esc(tx('{0} min', st.max_minuten))}</dd>
+        <dt>Wartezeit auf Freigabe</dt><dd>${esc(tx('{0} min', st.freigabe_minuten))}</dd>
+        <dt>Kostenlimit je Aktion</dt><dd>${st.max_usd ? esc(st.max_usd.toFixed(2) + ' $') : T`<span class="leise">${esc(tx('keins'))}</span>`}</dd>
+        <dt>Ohne Freigabe erlaubt</dt><dd>${st.erlaubt.length ? st.erlaubt.map((c) => T`<code>${esc(c)}</code>`).join('<br>') : T`<span class="leise">${esc(tx('nur lesende Befehle'))}</span>`}</dd></dl>
+      <h2>Aktionen der letzten 7 Tage</h2>
+      ${d.auftraege.length ? d.auftraege.map((t) => T`<a class="karte agentkarte" href="${t.notiz ? `/eintrag/${t.notiz}` : `/agent/${t.id}`}"><div class="zeile"><span>${agentBadge(t.stand)}</span><span class="leise">${zeit(t.angelegt)}</span></div>
+        <div class="agenttext">${esc(t.text.length > 160 ? t.text.slice(0, 160) + ' …' : t.text)}</div></a>`).join('')
+        : T`<p class="leer">${esc(tx('Noch keine Aktionen.'))}</p>`}`;
+    seite.onclick = async (ev) => {
+      if (!ev.target.closest('[data-weg]')) return;
+      if (!confirm(tx('Agent entfernen? Er wird sofort getrennt und nimmt keine Aktionen mehr an.'))) return;
+      try { await api('/api/agent/zugang', { method: 'DELETE' }); melde(tx('Entfernt')); } catch (e) { melde(e.message); return; }
+      try { localStorage.setItem('agent-aktiv', '0'); } catch { /* nur Anzeige */ }
+      await laden();
+    };
+  };
+  aufraeumen = () => { seite.onclick = null; };
+  aktuell.neuLaden = laden;
+  await laden();
+}
+
+// Agent koppeln: Kurz-Code (wie für ein weiteres Gerät) und der Befehl für den Server.
+async function zeigeAgentKoppeln() {
+  const d = await api('/api/agent');
+  if (aktuell?.name !== 'agentKoppeln') return;
+  const adresse = d.adresse || location.origin;
+  const befehl = (code) => `curl -fsSL ${d.installer} | sudo bash -s -- --agent ${adresse} ${code}`;
+  seite.innerHTML = T`${krumen([[tx('Agent'), '/konto/agent'], [tx('Koppeln')]])}<h1>Agent koppeln</h1><div id="codefeld"><p class="leer">Lädt …</p></div>
+    <ol><li>Auf dem Server, der die Befehle ausführen soll, Claude Code installieren und einmal anmelden (<code>claude</code>).</li>
+      <li>Dort diesen Befehl ausführen (installiert den Agenten und koppelt ihn):</li></ol>
+    <div class="karte"><pre class="agentausgabe" id="agentbefehl">${esc(befehl('CODE'))}</pre><div class="leiste"><button class="btn klein" data-kopieren="agentbefehl">${esc(tx('Kopieren'))}</button></div></div>
+    <p class="leise">Ist das Programm dort schon installiert: <code>pebble-webhook agent koppeln ${esc(adresse)} CODE</code>, danach <code>sudo systemctl restart pebble-agent</code>.</p>
+    <div class="leiste"><a class="btn" href="/konto/agent">Abbrechen</a></div>`;
+  const feld = document.getElementById('codefeld');
+  // Der Code steht im Befehl, sobald er da ist (und nach „Neuen Code erzeugen“).
+  const setze = () => { const c = feld.querySelector('.geraetecode')?.textContent?.trim(); if (c) document.getElementById('agentbefehl').textContent = befehl(c); };
+  const beob = new MutationObserver(setze);
+  beob.observe(feld, { childList: true, subtree: true });
+  seite.onclick = async (ev) => {
+    const kb = ev.target.closest('[data-kopieren]');
+    if (!kb) return;
+    try { await navigator.clipboard.writeText(document.getElementById(kb.dataset.kopieren).textContent); melde(tx('Kopiert')); } catch { melde(tx('Kopieren nicht möglich – Text markieren und kopieren')); }
+  };
+  const stopp = await codeFeld(feld, '/api/agent/code', 'agentKoppeln', () => { melde(tx('Agent gekoppelt')); geheZu('/konto/agent', true); });
+  setze();
+  aufraeumen = () => { beob.disconnect(); seite.onclick = null; stopp(); };
+}
+
+// Einstellungen des Agenten: eigene Bearbeitungsseite.
+async function zeigeAgentEinstellungen() {
+  const st = await api('/api/agent/einstellungen');
+  if (aktuell?.name !== 'agentEinstellungen') return;
+  seite.innerHTML = T`${krumen([[tx('Agent'), '/konto/agent'], [tx('Einstellungen')]])}<h1>Einstellungen des Agenten</h1>
+    <form class="einstellungen" id="agentform" novalidate>
+      <label for="a-kontext">Umgebung</label><textarea id="a-kontext" name="kontext" rows="4" maxlength="2000">${esc(st.kontext)}</textarea>
+      <p class="leise hilfe">Wo der Agent läuft und was er wissen muss, z. B. „Läuft im Container webserver (CT 106). Proxmox-Ziele: prod, test. Andere Server per SSH-Alias.“</p>
+      <label for="a-min">Zeitlimit je Aktion (Minuten)</label><input id="a-min" name="max_minuten" type="number" min="1" max="240" value="${st.max_minuten}">
+      <label for="a-frei">Wartezeit auf Freigabe (Minuten)</label><input id="a-frei" name="freigabe_minuten" type="number" min="1" max="120" value="${st.freigabe_minuten}">
+      <p class="leise hilfe">Danach gilt der Schritt als abgelehnt.</p>
+      <label for="a-usd">Kostenlimit je Aktion ($, 0 = keins)</label><input id="a-usd" name="max_usd" type="number" min="0" max="100" step="0.5" value="${st.max_usd || 0}">
+      <label for="a-erlaubt">Ohne Freigabe erlaubt</label><textarea id="a-erlaubt" name="erlaubt" rows="4" placeholder="pct reboot 137">${esc(st.erlaubt.join('\n'))}</textarea>
+      <p class="leise hilfe">Je Zeile ein Befehlsanfang, der ohne Freigabe laufen darf (nur einzelne Befehle, ohne Verkettung). Lesende Befehle laufen ohnehin sofort.</p>
+      <div class="leiste"><a class="btn" href="/konto/agent">Abbrechen</a><button class="btn haupt" type="submit">Speichern</button></div></form>`;
+  const f = document.getElementById('agentform');
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const knopf = f.querySelector('[type=submit]');
+    knopf.disabled = true;
+    try {
+      await api('/api/agent/einstellungen', { method: 'PUT', body: { kontext: f.kontext.value, max_minuten: Number(f.max_minuten.value), freigabe_minuten: Number(f.freigabe_minuten.value),
+        max_usd: Number(f.max_usd.value) || 0, erlaubt: f.erlaubt.value.split('\n') } });
+      melde(tx('Gespeichert'));
+      geheZu('/konto/agent', true);
+    } catch (e) { knopf.disabled = false; melde(e.message); }
+  };
+}
+
+// Frühere Auftragsseite: Aufträge mit Notiz zeigt die Notiz, ältere ohne Notiz bleiben hier lesbar.
+async function zeigeAgentAuftrag(id) {
+  seite.innerHTML = T('<p class="leer">Lädt …</p>');
+  const laden = async () => {
+    const d = await api(`/api/agent/auftraege/${id}`);
+    if (aktuell?.name !== 'agentAuftrag' || aktuell.arg !== id) return;
+    if (d.auftrag.notiz) return geheZu(`/eintrag/${d.auftrag.notiz}`, true);
+    seite.innerHTML = T`${krumen([[tx('Agent'), '/konto/agent'], [tx('Aktion')]])}${agentObenHtml(d, false)}${agentLogHtml(d, false)}`;
+  };
+  seite.onclick = async (ev) => {
+    const b = ev.target.closest('button[data-akt]');
+    if (!b) return;
+    try { if (await agentKnopf(b)) await laden(); } catch (e) { melde(e.message); }
+  };
+  aufraeumen = () => { seite.onclick = null; };
+  aktuell.neuLaden = laden;
+  await laden();
 }
 
 // ---------- Live-Daten (SSE), Verbindung, Start ----------

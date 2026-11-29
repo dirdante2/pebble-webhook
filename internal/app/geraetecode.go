@@ -36,6 +36,7 @@ type codeEntry struct {
 	owner   int64  // Nutzer, dessen Seite den Code zeigt
 	uid     int64  // Ziel Gerät: Nutzer, der ein Gerät bekommt
 	invite  string // Ziel Einladung: Id der Einladung
+	agent   bool   // Ziel Agent: Agent-Token für uid (eigener Einlöseweg, nie ein Passkey-Link)
 	expires time.Time
 	seen    time.Time // letztes Lebenszeichen der Seite mit dem Code
 }
@@ -143,43 +144,8 @@ func (a *System) handleDeviceCodeRedeem(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, "ungueltig", "Code fehlt")
 		return
 	}
-	code := strings.TrimSpace(in.Code)
-	ip := a.clientIP(r)
-	c := &a.devCode
-	c.mu.Lock()
-	now := time.Now()
-	if c.tried == nil {
-		c.tried = map[string]time.Time{}
-	}
-	if wait := codeEvery - now.Sub(c.tried[ip]); wait > 0 {
-		c.mu.Unlock()
-		secs := int((wait + time.Second - 1) / time.Second)
-		writeErr(w, http.StatusTooManyRequests, "warten", i18n.Tf("Nächster Versuch in %d s", secs))
-		return
-	}
-	if !a.allow("geraetecode", codeGlobalMin) {
-		c.mu.Unlock()
-		writeErr(w, http.StatusTooManyRequests, "warten", i18n.Tf("Nächster Versuch in %d s", 60))
-		return
-	}
-	for k, t := range c.tried {
-		if now.Sub(t) > codeEvery {
-			delete(c.tried, k)
-		}
-	}
-	c.tried[ip] = now
-	var hit *codeEntry
-	if len(code) == codeDigits {
-		for k, e := range c.codes {
-			if e.valid(now) && subtle.ConstantTimeCompare([]byte(code), []byte(e.code)) == 1 {
-				hit = e
-				delete(c.codes, k)
-			}
-		}
-	}
-	c.mu.Unlock()
-	if hit == nil {
-		writeErr(w, http.StatusForbidden, "code", "Code falsch oder abgelaufen – auf dem angemeldeten Gerät einen neuen erzeugen")
+	hit, ok := a.codeRedeem(w, r, in.Code, false)
+	if !ok {
 		return
 	}
 	var token string
@@ -195,4 +161,49 @@ func (a *System) handleDeviceCodeRedeem(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, 200, map[string]any{"token": token})
+}
+
+// codeRedeem prüft einen eingegebenen Code (Bremsen wie oben) und verbraucht ihn; agent wählt die Art des Ziels.
+// false = Antwort ist schon geschrieben.
+func (a *System) codeRedeem(w http.ResponseWriter, r *http.Request, code string, agent bool) (*codeEntry, bool) {
+	code = strings.TrimSpace(code)
+	ip := a.clientIP(r)
+	c := &a.devCode
+	c.mu.Lock()
+	now := time.Now()
+	if c.tried == nil {
+		c.tried = map[string]time.Time{}
+	}
+	if wait := codeEvery - now.Sub(c.tried[ip]); wait > 0 {
+		c.mu.Unlock()
+		secs := int((wait + time.Second - 1) / time.Second)
+		writeErr(w, http.StatusTooManyRequests, "warten", i18n.Tf("Nächster Versuch in %d s", secs))
+		return nil, false
+	}
+	if !a.allow("geraetecode", codeGlobalMin) {
+		c.mu.Unlock()
+		writeErr(w, http.StatusTooManyRequests, "warten", i18n.Tf("Nächster Versuch in %d s", 60))
+		return nil, false
+	}
+	for k, t := range c.tried {
+		if now.Sub(t) > codeEvery {
+			delete(c.tried, k)
+		}
+	}
+	c.tried[ip] = now
+	var hit *codeEntry
+	if len(code) == codeDigits {
+		for k, e := range c.codes {
+			if e.valid(now) && e.agent == agent && subtle.ConstantTimeCompare([]byte(code), []byte(e.code)) == 1 {
+				hit = e
+				delete(c.codes, k)
+			}
+		}
+	}
+	c.mu.Unlock()
+	if hit == nil {
+		writeErr(w, http.StatusForbidden, "code", "Code falsch oder abgelaufen – auf dem angemeldeten Gerät einen neuen erzeugen")
+		return nil, false
+	}
+	return hit, true
 }

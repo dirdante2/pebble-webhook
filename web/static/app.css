@@ -964,6 +964,11 @@ svg.balken.zweiteilig.knapp .rest, svg.balken.zweiteilig.knapp .eigen { fill: va
 .kischild svg { width: 100%; height: 100%; display: block; }
 .kistufe { font-weight: 700; letter-spacing: .05em; white-space: nowrap; }
 .kistufe b { color: var(--akzent); } .kistufe i { font-style: normal; color: var(--linie); }
+.kivergleich { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; margin: .5rem 0; }
+.kivergleichspalte { display: flex; flex-direction: column; gap: .25rem; min-width: 0; padding: .5rem .6rem; border: 1px solid var(--linie); border-radius: var(--radius); background: var(--flaeche); }
+.kivergleichspalte + .kivergleichspalte { border-color: var(--akzent); }
+.kivergleichkopf { display: flex; justify-content: space-between; align-items: start; gap: .5rem; }
+@media (max-width: 420px) { .kivergleich { grid-template-columns: minmax(0, 1fr); } }
 .kiwahlinfo { grid-area: info; font-size: .88rem; overflow-wrap: anywhere; }
 .kiauswahl .schalter { margin: .2rem 0 .5rem; }
 .kitrenner { margin-top: .8rem; padding: .3rem 0; border-top: 2px solid var(--linie); color: var(--leise); font-weight: 600; }
@@ -1039,6 +1044,8 @@ p.erstatistik { margin: .2rem 0 0; }
 .kifilterzeile label { display: flex; align-items: center; gap: .4rem; margin: 0; overflow-wrap: anywhere; }
 .kifilterzeile input[type=range] { width: 100%; accent-color: var(--akzent); min-height: 2.75rem; margin: 0; }
 .kifilterzeile output { font-size: .88rem; color: var(--leise); text-align: right; }
+.kifilterzeile select { grid-column: 2 / -1; margin: 0; }
+@media (max-width: 480px) { .kifilterzeile select { grid-column: 2; } }
 .kifilterfuss { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem; margin-top: .4rem; }
 @media (max-width: 480px) { .kifilterzeile { grid-template-columns: minmax(0, 1fr) auto; } .kifilterzeile input[type=range] { grid-column: 1 / -1; grid-row: 2; } }
 
@@ -1050,3 +1057,16 @@ blockquote.entfernt { text-decoration: line-through; opacity: .6; }
 /* Wischen auf der Detailseite: Vorschau der nächsten/vorigen Notiz neben der Seite */
 html.wischt, html.wischt body { overflow-x: clip; }
 .wisch-vorschau { position: fixed; bottom: 0; z-index: 4; box-sizing: border-box; padding: 1rem; overflow: hidden; background: var(--bg); pointer-events: none; }
+
+/* Agent */
+.agentkarte { display: block; color: inherit; text-decoration: none; }
+.agenttext { white-space: pre-wrap; overflow-wrap: anywhere; margin: .3rem 0; }
+.agentlog { display: flex; flex-direction: column; gap: .35rem; margin: .8rem 0; }
+.agentzeile { display: flex; gap: .5rem; align-items: baseline; overflow-wrap: anywhere; min-width: 0; }
+.agentzeile .agentmd { min-width: 0; }
+.agentuhr { font-size: .75rem; flex: none; font-variant-numeric: tabular-nums; }
+code.agentwerkzeug { font-size: .8rem; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+pre.agentausgabe { margin: 0; padding: .5rem .7rem; border-radius: 8px; background: var(--bg); border: 1px solid var(--linie); font-size: .75rem; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 18rem; overflow-y: auto; }
+.agentfreigabe pre.agentausgabe { margin: .4rem 0; }
+dl.agentwerte dd { min-width: 0; overflow-wrap: anywhere; }
+dl.agentwerte code { white-space: pre-wrap; overflow-wrap: anywhere; }

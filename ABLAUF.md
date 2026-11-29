@@ -136,3 +136,14 @@ Nur mit Eintrag im Bereich Entscheidung (OpenRouter-Decisions-API); Antwort gilt
 1. Alle Eingänge liegen versioniert unter `/api/v1/…`: Pebble-Webhook `/api/v1/pebble/hook`, Kalender-Abo `/api/v1/calendar/<token>.ics`, MCP `/api/v1/mcp` mit OAuth unter `/api/v1/oauth/…`, Rücksprung von OpenRouter `/api/v1/ai/connect/openrouter`. Die Einrichtung nennt nur diese.
 2. Neue Version (`/api/v2/…`): die vorige bleibt gültig, jeder Aufruf wird gezählt, und die Web-App zeigt „Adresse geändert“ mit der neuen Adresse (30 Tage nach dem letzten Aufruf; „Erledigt“ blendet aus). Die Adressen vor v1 gibt es nicht mehr.
 
+## Aktion (Befehl an den Agenten)
+
+Jeder Nutzer mit gekoppeltem Agenten (Benutzer → Agent). Einrichten: Kurz-Code in der Web-App → `install.sh --agent ADRESSE CODE` (oder `pebble-webhook agent koppeln`) → `POST /api/agent/geraet/koppeln` tauscht ihn gegen das Agent-Token, schreibt `~/.config/pebble-agent/env`, startet `pebble-agent.service`. Einstellungen (Umgebung, Limits, erlaubte Befehle) gehen mit jedem Auftrag mit. Details: docs/agent.md.
+
+1. Agent verbindet sich ausgehend: `GET /api/agent/geraet/strom` (SSE, Bearer Agent-Token); nach dem Verbinden kommen alle offenen Aufträge.
+2. Diktat → Entscheidungsmodell: Typ „Aktion“ sicher → ohne KI-Auswertung Notiz Art Aktion + Auftrag; sonst erkennt die KI-Auswertung `art: aktion`.
+3. Server schiebt den Auftrag per SSE an den Agenten (offline: wartet bis zum Verbinden).
+4. Agent startet `claude -p` (eigene Einstellungen, MCP aus `PEBBLE_AGENT_MCP`), meldet jeden Schritt: `POST /api/agent/geraet/auftraege/{id}` → Live-Log in der Notiz.
+5. Vor jedem Werkzeug PreToolUse-Hook (`pebble-webhook agent-hook`): lesend → sofort; sonst Freigabe in der Notiz + Push (Kanal Agent); Ablehnen oder 10 min ohne Antwort → Schritt fällt weg.
+6. Ende/Fehler → Ergebnis an der Notiz + Push; „Aktion abbrechen“ beendet den laufenden claude-Prozess.
+

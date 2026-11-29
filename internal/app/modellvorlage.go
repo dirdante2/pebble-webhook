@@ -11,15 +11,17 @@ import (
 )
 
 // Vorlagen der Modellwahl (OpenRouter): ein Eintrag kann seinen Filter speichern (je Kennzahl mindestens n von 5
-// Punkten, Preisstufe höchstens n von 3). Bestes passendes Modell = höchster Wert der ersten Kennzahl des Bereichs
-// (Intelligenz, Treffsicherheit, Bildqualität, Genauigkeit), bei Gleichstand das günstigere; ohne Bewertungen nur der
-// Preisfilter. Gewechselt wird nie selbst – nur vorgeschlagen. Ablauf:
-// 1. Wochenlauf (ModelTemplateSchedule, stündlich geprüft, fällig nach 7 Tagen) oder Knopf „Vorlagen jetzt prüfen“.
+// Punkten, Preisstufe höchstens n von 3) und eine Sortierung. Bestes passendes Modell = oberstes nach der Sortierung:
+// Qualität (erste Kennzahl des Bereichs: Intelligenz, Treffsicherheit, Bildqualität, Genauigkeit), Preis (günstigstes)
+// oder eine andere Kennzahl; bei Gleichstand das günstigere. Gewechselt wird nie selbst – nur vorgeschlagen. Ablauf:
+// 1. Wochenlauf (ModelTemplateSchedule, stündlich geprüft, fällig nach 7 Tagen), Knopf „Jetzt prüfen“ oder Änderung
+//    der Vorlage auf der Eintragsseite (speichert sofort und prüft neu).
 // 2. Katalog bei OpenRouter neu abrufen, Bewertungen holen (nur mit Statistik).
 // 3. Je Eintrag mit Vorlage: erfüllt das gewählte Modell die Vorlage nicht mehr oder passt ein anderes besser → Vorschlag.
 // 4. Neuer Vorschlag (je Eintrag und Modell einmal) → Push an Admins (Kanal „KI-Modelle“).
-// 5. GET /api/ki rechnet die Vorschläge aus den gespeicherten Daten; die Eintragsseite zeigt sie mit Übernehmen/Verwerfen.
-// Die Punkte rechnet die Seite genauso (kiKatalog, kiRang, kiStufe, kiPreisStufe in app.js).
+// 5. GET /api/ki rechnet die Vorschläge aus den gespeicherten Daten; die Bereichsseite zeigt sie mit Übernehmen/Verwerfen,
+//    die Eintragsseite markiert das oberste Modell als „Automatisch“.
+// Die Punkte rechnet die Seite genauso (kiKatalog, kiRang, kiStufe, kiPreisStufe, kiBesser in app.js).
 
 const (
 	templateCheckKey      = "modell-vorlage-pruefung"
@@ -170,12 +172,30 @@ func (v *templateView) fits(m orModel, e config.AIEntry) bool {
 	return true
 }
 
-// better: ist a besser als b (erste Kennzahl; gemessen vor nicht gemessen)? Gleichstand = nein.
-func (v *templateView) better(a, b orModel) bool {
+// sortMetric: Kennzahl der Sortierung ("" = Preis). Unbekannte Kennzahl oder Qualität = erste Kennzahl des Bereichs.
+func (v *templateView) sortMetric(sort string) string {
+	ms := ratingKinds[v.area].Metrics
+	if sort == "preis" || len(ms) == 0 {
+		return ""
+	}
+	for _, m := range ms {
+		if m == sort {
+			return m
+		}
+	}
+	return ms[0]
+}
+
+// better: ist a besser als b nach der Sortierung (Kennzahl: gemessen vor nicht gemessen; Preis: weiter vorn im
+// Katalog, der nach Preis aufsteigend sortiert ist)? Gleichstand = nein.
+func (v *templateView) better(a, b orModel, sort string) bool {
+	metric := v.sortMetric(sort)
+	if metric == "" {
+		return v.priceIndex(a.ID) < v.priceIndex(b.ID)
+	}
 	if v.an == nil {
 		return false
 	}
-	metric := ratingKinds[v.area].Metrics[0]
 	x, okA := v.value(a.ID, metric)
 	y, okB := v.value(b.ID, metric)
 	switch {
@@ -188,6 +208,17 @@ func (v *templateView) better(a, b orModel) bool {
 	default:
 		return x > y
 	}
+}
+
+// priceIndex: Platz im Katalog des Bereichs (nach Preis aufsteigend); nicht enthalten = ganz hinten.
+func (v *templateView) priceIndex(id string) int {
+	all := v.cat.areasOrNil()[v.area]
+	for k, m := range all {
+		if m.ID == id {
+			return k
+		}
+	}
+	return len(all)
 }
 
 // modelSuggestion: Vorschlag für einen Eintrag.
@@ -215,7 +246,7 @@ func suggest(cat *orCatalog, an *modelAnalysis, area string, e config.AIEntry) *
 			continue
 		}
 		// Liste ist nach Preis aufsteigend: bei Gleichstand bleibt das günstigere.
-		if best == nil || v.better(m, *best) {
+		if best == nil || v.better(m, *best, e.Template.Sort) {
 			best = &m
 		}
 	}
@@ -228,7 +259,7 @@ func suggest(cat *orCatalog, an *modelAnalysis, area string, e config.AIEntry) *
 		reason = "fehlt"
 	case !v.fits(*current, e):
 		reason = "passt_nicht"
-	case !v.better(*best, *current):
+	case !v.better(*best, *current, e.Template.Sort):
 		return nil // passt und ist gleich gut
 	}
 	return &modelSuggestion{Area: area, Entry: e.ID, Access: e.Access, Model: best.ID, Name: best.Name, Reason: reason}
@@ -264,17 +295,18 @@ func (s *System) hasTemplates() bool {
 	return false
 }
 
-// checkTemplates: Katalog und Bewertungen neu holen, Vorschläge rechnen, neue an Admins melden.
-func (s *System) checkTemplates(ctx context.Context) []modelSuggestion {
+// checkTemplates: Katalog und Bewertungen neu holen, Vorschläge rechnen, neue an Admins melden. quiet (nach Änderung
+// der Vorlage auf der Seite): gespeicherten Katalog nutzen und ohne Push – der Admin sieht den Vorschlag ja gerade.
+func (s *System) checkTemplates(ctx context.Context, quiet bool) []modelSuggestion {
 	s.DB.Set(templateCheckKey, time.Now().UTC().Format(time.RFC3339))
-	cat := ensureORCatalog(ctx, s.DB, true)
+	cat := ensureORCatalog(ctx, s.DB, !quiet)
 	list := s.modelSuggestions(cat, s.ensureModelAnalysis(ctx))
-	s.notifySuggestions(list)
+	s.notifySuggestions(list, !quiet)
 	return list
 }
 
-// notifySuggestions: Push je neuem Vorschlag (Eintrag + Modell) einmal; gemerkt in kv.
-func (s *System) notifySuggestions(list []modelSuggestion) {
+// notifySuggestions: Push je neuem Vorschlag (Eintrag + Modell) einmal; gemerkt in kv (ohne push nur gemerkt).
+func (s *System) notifySuggestions(list []modelSuggestion, push bool) {
 	done := map[string]string{}
 	if raw, _ := s.DB.Get(templateNotifiedKey); raw != "" {
 		json.Unmarshal([]byte(raw), &done)
@@ -282,7 +314,7 @@ func (s *System) notifySuggestions(list []modelSuggestion) {
 	next := map[string]string{}
 	for _, x := range list {
 		next[x.Entry] = x.Model
-		if done[x.Entry] == x.Model {
+		if done[x.Entry] == x.Model || !push {
 			continue
 		}
 		page := x.Area
@@ -334,17 +366,18 @@ func (s *System) templateTick(ctx context.Context, now time.Time) {
 			return
 		}
 	}
-	list := s.checkTemplates(ctx)
+	list := s.checkTemplates(ctx, false)
 	logf("KI: Vorlagen der Modellwahl geprüft (%d Vorschläge)", len(list))
 }
 
-// handleTemplateCheck: POST /api/ki/vorlagen-pruefen – sofort prüfen (Daten neu holen, neue Vorschläge melden).
+// handleTemplateCheck: POST /api/ki/vorlagen-pruefen – sofort prüfen (Daten neu holen, neue Vorschläge melden);
+// ?still=1 nach Änderung der Vorlage: gespeicherte Daten, ohne Push.
 func (s *System) handleTemplateCheck(w http.ResponseWriter, r *http.Request) {
 	if !s.hasOpenRouter() {
 		writeErr(w, 400, "ungueltig", "Kein OpenRouter-Zugang")
 		return
 	}
-	list := s.checkTemplates(r.Context())
+	list := s.checkTemplates(r.Context(), r.URL.Query().Get("still") == "1")
 	if list == nil {
 		list = []modelSuggestion{}
 	}

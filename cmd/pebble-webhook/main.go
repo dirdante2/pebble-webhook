@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"pebble-webhook/internal/agent"
 	"pebble-webhook/internal/app"
 	"pebble-webhook/internal/config"
 	"pebble-webhook/internal/joplin"
@@ -31,6 +32,11 @@ var telemetrieURL, telemetriePepper, telemetrieKey string
 const usage = `pebble-webhook <Befehl>
 
   serve     Dienst starten (Webhook, Verarbeitung, Web-App)
+  agent     Agent für Aktionen aus der Web-App auf einem eigenen Server (Umgebung PEBBLE_AGENT_*, siehe ABLAUF.md)
+  agent koppeln <adresse> <code> [env-datei]
+            Agent mit dem Kurz-Code aus der Web-App (Benutzer → Agent) koppeln; schreibt ~/.config/pebble-agent/env
+  agent-hook
+            Freigabe-Hook des Agenten für claude (intern, liest stdin)
   enroll    Einmal-Link zur Passkey-Einrichtung ausgeben (15 Minuten gültig)
   zugang    Prüfzugang ohne Passkey anlegen: gibt ein Sitzungs-Cookie aus (Name als Argument);
             erscheint in der Web-App unter Geräte und lässt sich dort entfernen
@@ -84,6 +90,26 @@ func main() {
 	cmd := ""
 	if len(os.Args) > 1 {
 		cmd = os.Args[1]
+	}
+	switch cmd {
+	case "agent":
+		if len(os.Args) > 2 && os.Args[2] == "koppeln" {
+			if len(os.Args) < 5 {
+				fmt.Fprintln(os.Stderr, "pebble-webhook agent koppeln <adresse> <code> [env-datei]")
+				os.Exit(2)
+			}
+			env := agent.DefaultEnvFile()
+			if len(os.Args) > 5 {
+				env = os.Args[5]
+			}
+			fail(agent.Pair(os.Args[3], os.Args[4], env))
+			return
+		}
+		fail(runAgent())
+		return
+	case "agent-hook":
+		agent.RunHook(os.Stdin, os.Stdout)
+		return
 	}
 	fail(dockerUser(cmd == "serve" || cmd == "verzeichnisse"))
 	switch cmd {
@@ -161,6 +187,17 @@ func main() {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
+}
+
+// runAgent: Agent-Daemon bis SIGTERM/SIGINT.
+func runAgent() error {
+	cfg, err := agent.ConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	return agent.New(cfg).Run(ctx)
 }
 
 func fail(err error) {

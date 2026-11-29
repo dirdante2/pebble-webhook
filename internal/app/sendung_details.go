@@ -57,6 +57,80 @@ func (a *App) addShipmentDetails(sh *store.Shipment, details string) error {
 	return nil
 }
 
+// shipImage: Produktfoto aus der Mail (sendungen_melden, optional).
+type shipImage struct {
+	URL   string `json:"url"`
+	Titel string `json:"titel"`
+}
+
+// addShipmentImages lädt Produktfotos im Hintergrund und hängt sie als Medien an die Sendungs-Notiz (höchstens maxImages
+// Bilder je Notiz, gleiche Adresse nur einmal). Ein nicht ladbares Bild bleibt mit Fehler sichtbar. Liefert die Zahl der Bilder.
+func (a *App) addShipmentImages(sh *store.Shipment, imgs []shipImage) int {
+	if sh.JobID == "" || len(imgs) == 0 {
+		return 0
+	}
+	var list []Medium
+	seen := map[string]bool{}
+	for _, im := range imgs {
+		u := strings.TrimSpace(im.URL)
+		if !(strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://")) || len(u) > 2000 || seen[u] || len(list) >= maxImages {
+			continue
+		}
+		seen[u] = true
+		list = append(list, Medium{Art: "bild_extern", Titel: store.Preview(strings.TrimSpace(im.Titel), 80), URL: u})
+	}
+	if len(list) == 0 {
+		return 0
+	}
+	go a.shipmentImages(sh.JobID, sh.ID, list)
+	return len(list)
+}
+
+func (a *App) shipmentImages(jobID, shipID string, list []Medium) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	a.resolveMedia(ctx, list)
+	// Erst nach dem Laden neu lesen und nur die Medien fortschreiben (parallel laufen ggf. die Details).
+	j, err := a.DB.Job(jobID)
+	if err != nil {
+		return
+	}
+	d := parseDictation(j.Result)
+	if d == nil {
+		logf("Sendung %s: Notiz %s ohne Auswertung, Bilder nicht übernommen", shipID, jobID)
+		return
+	}
+	nr, count, have := 0, 0, map[string]bool{}
+	for _, m := range d.Medien {
+		nr = max(nr, m.Nr)
+		if m.Art == "bild_extern" || m.Art == "bild_erzeugen" {
+			count++
+		}
+		have[mediaKey(m)] = true
+	}
+	added := false
+	for _, m := range list {
+		if count >= maxImages || have[mediaKey(m)] {
+			continue
+		}
+		nr++
+		count++
+		m.Nr = nr
+		d.Medien = append(d.Medien, m)
+		added = true
+	}
+	if !added {
+		return
+	}
+	data, _ := json.Marshal(d)
+	j.Result = string(data)
+	if err := a.DB.SaveJob(j); err != nil {
+		logf("Sendung %s: Bilder nicht gespeichert: %v", shipID, err)
+		return
+	}
+	a.changed(j.ID)
+}
+
 // shipmentFacts: KI-Auswertung der Details; neue Eckdaten ersetzen gleichnamige, Links kommen ohne Dubletten dazu.
 func (a *App) shipmentFacts(jobID string, sh *store.Shipment, details string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

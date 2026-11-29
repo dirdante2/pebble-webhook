@@ -15,6 +15,7 @@ One Go binary: webhook, worker, SQLite and web app. No queue, no second database
 - **Private by default**: Whisper transcribes on your server, audio never leaves it
 - **Encrypted**: each user's database and recordings encrypted on disk
 - **Notes, appointments, plannings**: key facts, reminders via web push, web research in rounds
+- **Actions**: dictate a command ("restart container 137") – an agent on your own server runs it with Claude Code, risky steps only after your approval in the note
 - **Ring usage**: recording time per ring, warnings and forecast (battery lasts about 12–15 h)
 
 **More**
@@ -89,6 +90,7 @@ pebble-webhook is free and open source. If it is useful to you, a small tip on [
 - [Pebble app](docs/pebble-app.md) – connecting the ring
 - [Usage](docs/usage.md) – what the web app does
 - [Updates](docs/updates.md) – update check, changelog, releases
+- [Agent](docs/agent.md) – actions: commands for your own server, with approvals
 - [MCP server](docs/mcp.md) – read lists and tick items off from Claude, ChatGPT and other AI assistants
 - [CHANGELOG](CHANGELOG.md)
 

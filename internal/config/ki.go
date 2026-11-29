@@ -73,10 +73,13 @@ type AIEntry struct {
 	Dismissed string `json:"vorschlag_verworfen,omitempty"`
 }
 
-// ModelTemplate: Filter der Modellwahl – je Kennzahl mindestens n von 5 Punkten, Preisstufe höchstens n von 3 (0 = alle).
+// ModelTemplate: Filter der Modellwahl – je Kennzahl mindestens n von 5 Punkten, Preisstufe höchstens n von 3 (0 = alle) –
+// und Sortierung: "qualitaet" (erste Kennzahl des Bereichs), "preis" (günstigstes) oder eine Kennzahl; "" = nicht gewählt
+// (wie qualitaet). Das oberste passende Modell der Sortierung ist der Vorschlag.
 type ModelTemplate struct {
 	Min      map[string]int `json:"filter,omitempty"`
 	PriceMax int            `json:"preis_max,omitempty"`
+	Sort     string         `json:"sortierung,omitempty"`
 }
 
 // Empty: kein Filter gesetzt.
@@ -89,7 +92,7 @@ func (t *ModelTemplate) Empty() bool {
 			return false
 		}
 	}
-	return t.PriceMax <= 0
+	return t.PriceMax <= 0 && t.Sort == ""
 }
 
 // Active: die genutzten Einträge eines Bereichs in ihrer Reihenfolge.
@@ -317,7 +320,7 @@ func (a *AI) check() (errs []string) {
 				errs = append(errs, label+i18n.T(": Modell fehlt oder ist ungültig"))
 			}
 			if t := e.Template; t != nil {
-				bad := t.PriceMax < 0 || t.PriceMax > 3
+				bad := t.PriceMax < 0 || t.PriceMax > 3 || (t.Sort != "" && !metricRe.MatchString(t.Sort))
 				for k, n := range t.Min {
 					bad = bad || n < 0 || n > 5 || !metricRe.MatchString(k)
 				}

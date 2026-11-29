@@ -9,6 +9,26 @@ Version numbers X.Y.Z:
 
 Own builds show X.Y.Z.A: **A** is a local build counter (one per deployed change, starting at 1 for every new X.Y.Z); it never appears in Git or releases, so one version can collect several changes.
 
+## [4.10.0] - 2026-11-29
+
+### New
+- New note type "Action": the AI recognises dictated server tasks and an agent on your own server (`pebble-webhook agent`) carries them out, live log in the note.
+- Action approvals: restarts, updates and changes wait for Approve/Deny in the note; push channel "Agent". Commands the fixed rules don't know are checked by the decision model – read-only ones run without approval.
+- Decision model recognises commands and hands them straight to the agent, without the AI evaluation; the short title follows after the agent's result.
+- Action note: result and open approvals on top, execution log collapsed below the text.
+- User → Agent (every user): pair with a 6-digit code, settings (environment, limits, commands allowed without approval), actions of the last 7 days; execution logs are deleted after 7 days (result stays on the note).
+- Installer: `install.sh --agent ADDRESS CODE` installs and pairs only the agent (`pebble-agent.service`).
+- MCP `sendungen_melden`: optional product photos from the email (`bilder`), saved as images in the note.
+
+### Changed
+- Model suggestions moved to the area page, comparing current and suggested model side by side (price, context, ratings).
+- Model choice: sort by quality, price or a metric; the top matching model is marked "Automatic" and is what the template suggests.
+- Filter and sorting are saved as template right away and re-checked (no extra switch).
+- Price filter reversed: left all models, right only the cheapest.
+
+### Fixed
+- Links in note text and transcript are clickable and shortened to the host name.
+
 ## [4.9.0] - 2026-11-28
 
 ### New

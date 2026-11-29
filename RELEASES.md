@@ -4,6 +4,23 @@ Summarised notes for **beta** and **stable** releases. Each section lists only w
 
 A tag `vX.Y.Z-stable` (stable; before 1.33.5 `vX.Y.Z`) or `vX.Y.Z-beta` (beta) needs a section `## [X.Y.Z]` or `## [X.Y.Z-beta]` here; the release workflow uses it as the release notes.
 
+## [4.10.0] - 2026-11-29
+
+### Actions (agent on your own server)
+- New note type "Action": dictate a server command; an agent on your own server (`pebble-webhook agent`, Claude Code) carries it out.
+- Decision model recognises commands and sends them straight to the agent; short title after the agent's result.
+- Read-only steps run right away (fixed rules, otherwise decision model); everything else waits for Approve/Deny in the note (push channel "Agent").
+- Note shows result and open approvals on top, execution log collapsed; logs are deleted after 7 days.
+- User → Agent for every user: pair with a 6-digit code, settings (environment, limits, allowed commands).
+- Installer: `install.sh --agent ADDRESS CODE` installs and pairs only the agent.
+
+### Shipments and AI models
+- MCP `sendungen_melden`: optional product photos in the note.
+- Model suggestions on the area page with side-by-side comparison; sorting by quality, price or metric; price filter reversed.
+
+### Fixed
+- Links in note text and transcript are clickable and shortened to the host name.
+
 ## [4.9.0] - 2026-11-28
 
 ### E-mail and shipments

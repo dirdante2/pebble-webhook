@@ -266,6 +266,11 @@ func OpenUser(path string, key []byte, uid int64) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// Agent-Tabellen vor den Schritten: die Art einer Notiz (artExpr) fragt agent_tasks ab.
+	if err := addAgentTables(db, uid); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("agent: %w", err)
+	}
 	if err := migrateTo(db, uid, SchemaVersion); err != nil {
 		db.Close()
 		return nil, err
@@ -321,7 +326,7 @@ var migrations = []func(tx *sql.Tx, uid int64) error{
 }
 
 // userTables: Tabellen einer daten.db, alle mit Spalte user_id (= Besitzer der Datei).
-var userTables = append(append([]string{}, splitTables...), "shipments", "mails", "appointments")
+var userTables = append(append([]string{}, splitTables...), "shipments", "mails", "appointments", "agent_tasks", "agent_events")
 
 // splitTables: Tabellen bei Stand 2 (splitByUser); bleibt fest, spätere Tabellen haben user_id von Anfang an.
 var splitTables = []string{"jobs", "plannings", "lists", "list_items", "list_groups", "memory", "rings", "ring_recordings",
@@ -835,6 +840,8 @@ func historyQuery(kind string, tags []string, since int64, mode string, before i
 		q += ` AND art = 'notiz'`
 	case "sendung":
 		q += ` AND art = 'sendung'`
+	case "aktion":
+		q += ` AND art = 'aktion'`
 	case "termin":
 		q += ` AND art = 'termin'`
 	case "planung":
@@ -854,7 +861,7 @@ func historyQuery(kind string, tags []string, since int64, mode string, before i
 		q = `SELECT * FROM (` + q + ` AND received_at < ? ORDER BY received_at DESC LIMIT ?)`
 		args = append(args, before, limit)
 	}
-	if kind != "diktat" && kind != "termin" && kind != "sendung" {
+	if kind != "diktat" && kind != "termin" && kind != "sendung" && kind != "aktion" {
 		q += ` UNION ALL SELECT 'planung', planning_id, MAX(received_at) FROM jobs WHERE deleted_at = 0 AND planning_id != ''
 			AND planning_id IN (SELECT id FROM plannings WHERE deleted_at = 0)`
 		switch mode {

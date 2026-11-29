@@ -112,6 +112,12 @@ func (a *App) jobSummary(j *store.Job) map[string]any {
 	if j.Mode == "diktat" && j.PlanningID == "" {
 		m["erledigt"] = j.DoneAt
 	}
+	// Aktion: Stand des Agent-Auftrags für Karte und Filter.
+	if j.Art == "aktion" {
+		if t, err := a.DB.AgentTaskByJob(j.ID); err == nil {
+			m["aktion"] = t.State
+		}
+	}
 	// Sendungen der Notiz: Stand je Paket für Karte und Detail.
 	if j.Art == "sendung" {
 		if shs, err := a.DB.ShipmentsOfJob(j.ID); err == nil && len(shs) > 0 {
@@ -348,7 +354,7 @@ func (a *App) handleHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, resp)
 		return
 	}
-	if kind != "diktat" && kind != "planung" && kind != "sendung" {
+	if kind != "diktat" && kind != "planung" && kind != "sendung" && kind != "aktion" {
 		kind = ""
 	}
 	// offen=1: nur offene Einträge (Notiz/Termin nicht erledigt, Planung nicht geschlossen).
@@ -382,7 +388,7 @@ func (a *App) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	// Zahlen der Filterknöpfe: alle offenen Einträge ihrer Art, auch die noch nicht geladenen.
 	counts := map[string]any{"fragen": total, "termin": len(upcoming)}
-	for name, k := range map[string]string{"alles": "", "diktat": "diktat", "planung": "planung", "sendung": "sendung"} {
+	for name, k := range map[string]string{"alles": "", "diktat": "diktat", "planung": "planung", "sendung": "sendung", "aktion": "aktion"} {
 		n, err := a.DB.HistoryOpenCount(k, tags, 0)
 		if err != nil {
 			writeErr(w, 500, "speicher", "Datenbankfehler")
@@ -393,7 +399,7 @@ func (a *App) handleHistory(w http.ResponseWriter, r *http.Request) {
 	// neu: noch nicht aufgerufene Einträge seit zuletzt gesehen (seit=) je Filter – die Web-App zeigt sie gelb im Menü.
 	newCounts := map[string]int{}
 	if seit > 0 {
-		for name, k := range map[string]string{"alles": "", "diktat": "diktat", "termin": "termin", "planung": "planung", "sendung": "sendung"} {
+		for name, k := range map[string]string{"alles": "", "diktat": "diktat", "termin": "termin", "planung": "planung", "sendung": "sendung", "aktion": "aktion"} {
 			n, err := a.DB.HistoryUnreadCount(k, tags, seit)
 			if err != nil {
 				writeErr(w, 500, "speicher", "Datenbankfehler")
@@ -544,6 +550,11 @@ func (a *App) handleJob(w http.ResponseWriter, r *http.Request) {
 		m["extern_id"] = ext
 	}
 	m["pebble_text"] = j.PebbleText
+	if t, err := a.DB.AgentTaskByJob(j.ID); err == nil {
+		if d, err := a.agentTaskDetail(t); err == nil {
+			m["agent"] = d
+		}
+	}
 	m["audio"] = audioState(j)
 	m["zuordnung"] = j.AssignHow
 	m["versuche"] = j.Attempts

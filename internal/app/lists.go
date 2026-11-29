@@ -55,6 +55,9 @@ type Dictation struct {
 	ListeVonHand string `json:"liste_von_hand,omitempty"`
 	// Sendungen: Ids der Sendungen, die diese Mail betraf (nur art sendung).
 	Sendungen []string `json:"sendungen,omitempty"`
+	// TitelOffen: Aktion ohne KI-Auswertung (Entscheidungsmodell); den Titel setzt das Kurztitel-Modell nach dem
+	// ersten Ergebnis des Agenten (mehr Kontext).
+	TitelOffen bool `json:"titel_offen,omitempty"`
 	// Mail: Vorstufen einer Mail-Notiz (Auslesen, Sicherheitsprüfung, Quarantäne); bleibt bei jeder Neuauswertung.
 	Mail *mailCheck `json:"mail,omitempty"`
 }
@@ -238,8 +241,14 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 		input += "\n\nNicht aufteilen: mehrere Dinge bleiben Punkte dieser einen Notiz, keine Rückfrage zum Aufteilen."
 	}
 	// Entscheidungsmodell vorab: sichere Antworten sind feste Vorgabe.
-	decision, dcost := a.decideNote(ctx, j.ID, input)
+	// Aktion (Auftrag an den Agenten) nur für Admins mit eingerichtetem Agenten.
+	withAction := a.agentReady() && j.Source != "mail"
+	decision, dcost := a.decideNote(ctx, j.ID, input, withAction)
 	addCost(&j.CostUSD, dcost)
+	// Sicherer Befehl an den Agenten: direkt weiter, ohne KI-Auswertung (außer der Nutzer hat etwas angewiesen).
+	if withAction && decision.sureAction() && len(instructions) == 0 && len(answered) == 0 {
+		return a.directAction(j, decision, date)
+	}
 	// Sicher gewählte Liste: die Auswertung sieht nur diese Liste (kürzere Eingabe) und muss sie nehmen – außer der
 	// Nutzer hat eine Liste mit Nummer genannt oder zur Notiz etwas angewiesen.
 	decidedList := decision.sureList()
@@ -252,9 +261,13 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 		}
 	}
 	input += decision.hint()
+	instr, schema := dictationInstructions, dictationSchema
+	if withAction {
+		instr, schema = dictationInstructions+agentActionRule, dictationSchemaWithAction()
+	}
 	req := openai.Request{
-		Area: openai.AreaDictation, Instructions: dictationInstructions, MaxOutputTokens: 3000,
-		ReasoningEffort: a.Cfg.PlanReasoningEffort, SchemaName: "diktat", Schema: dictationSchema,
+		Area: openai.AreaDictation, Instructions: instr, MaxOutputTokens: 3000,
+		ReasoningEffort: a.Cfg.PlanReasoningEffort, SchemaName: "diktat", Schema: schema,
 		Input: fmt.Sprintf("Heute ist der %s. %s\n%s\n%s\n%s\n%s\nDiktat (#%d):\n%s", time.Now().Format("02.01.2006"), appointmentHint(j.RecordedAt), a.tagHint(), known, a.memoryHint(), a.noteContextHint(j), j.Nr, input),
 		// Eigene Suche in früheren Notizen, wenn Kontext fehlt.
 		Functions: []openai.Function{noteSearchTool}, Call: a.noteSearchCall(j.ID), MaxFunctionRounds: searchRoundsMax,
@@ -385,7 +398,7 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 		}
 	}
 	// Mehrere verschiedene Dinge, Aufteilen bejaht: je Punkt eine eigene Notiz, diese geht in den Papierkorb.
-	if full.Aufteilen && !noSplit && d.Art != "termin" && len(d.Punkte) > 1 {
+	if full.Aufteilen && !noSplit && d.Art != "termin" && d.Art != "aktion" && len(d.Punkte) > 1 {
 		return a.splitJob(j, &d)
 	}
 	// Im Diktat mit Nummer genannte Liste („Liste 12“) gilt vor der Wahl der KI.
@@ -413,6 +426,13 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 	// Vom Entscheidungsmodell sicher gewählte Liste (nach Nummer im Diktat und Fortsetzung).
 	if list == nil && decidedList != nil && d.Art != "termin" {
 		list = decidedList
+	}
+	// Aktion: Auftrag an den Agenten statt Liste.
+	if d.Art == "aktion" && !withAction {
+		d.Art = "notiz"
+	}
+	if d.Art == "aktion" {
+		list, d.Liste, d.Gruppe, d.Punkte = nil, "", "", nil
 	}
 	// Fehler der KI sichtbar statt still: ohne Punkte wird es eine Notiz (mit ihrem Titel als Punkt).
 	if d.Art == "listenpunkt" && len(d.Punkte) == 0 {
@@ -450,7 +470,7 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 			j.JoplinPushedAt = 0
 		}
 	} else {
-		if d.Art != "termin" {
+		if d.Art != "termin" && d.Art != "aktion" {
 			d.Art = "notiz"
 		}
 		// Teilschritte einer Aufgabe (oder Anweisung des Nutzers): dann steht die Notiz als mehrere Punkte in ihrer Liste.
@@ -509,6 +529,11 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 	// Frisch gelesen, weil der Stand sich während der Auswertung ändern kann.
 	if cur, err := a.DB.Job(j.ID); err == nil && cur.DoneAt > 0 {
 		if err := a.syncItemsDone(j.ID, cur.DoneAt); err != nil {
+			return err
+		}
+	}
+	if d.Art == "aktion" {
+		if err := a.startAgentTask(j, &d); err != nil {
 			return err
 		}
 	}
