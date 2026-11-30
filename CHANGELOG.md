@@ -9,6 +9,54 @@ Version numbers X.Y.Z:
 
 Own builds show X.Y.Z.A: **A** is a local build counter (one per deployed change, starting at 1 for every new X.Y.Z); it never appears in Git or releases, so one version can collect several changes.
 
+## [4.11.0] - 2026-11-30
+
+### New
+- AI channels replace the fixed areas: transcription, low/medium/high effort, web research, decision, images; each prompt (AI call site) has a channel and can be remapped under Status → AI → Prompts.
+- Prompt registry: every AI call site has a stable id, title and description; new admin page lists prompts per channel.
+- Request log stores channel, prompt id and – for decision calls – the compact answer; technical details show every single request with time, channel, model, tokens and price.
+- Cost page computes entirely from the request log: per channel, per prompt and per model, with daily totals per request time.
+- Cost page redesigned: channel share bar, daily columns stacked by channel, bars per channel with expandable prompts, bars per model.
+- Prompts page: prompts are cards with title and description, dragged onto a channel tab to remap; channel pages link straight to their prompts.
+- OpenAI prices come from the official price list (fetched monthly, "Check" on the access fetches now); no more prices per entry.
+- OpenAI costs count cached input tokens at the cache price; images are billed by tokens (text input, image output).
+- Statistics: second switch "Send AI tokens and models" (default on) – sent with every statistics report: requests and tokens of the last day, 7 and 30 days per model and channel; no dates, no costs, no providers, no content.
+- Statistics page: AI models of all installations as one card per channel (1 day / 1 week / 1 month) – requests as one share bar, cost per request per model from cheapest to most expensive installation with the average and this installation marked; same model counted together across providers, fixed color per model; only visible to installations that send AI data themselves.
+- pebble-admin computes the price per request from the OpenRouter catalog (daily).
+- OpenAI model choice: GPT-6.2 Sol, GPT-6.2 Astra, GPT Image 2.6 Flare/Sunburst, Whisper.
+- Webhooks: any number of incoming webhooks per user (User → Webhooks) – kinds shipments, note, Pebble app.
+- Webhooks: shipments from other services with fixed parcel ids, links and delivery photo; AI assigns only in doubt.
+- Shipments: mail, MCP and webhooks never create the same shipment twice.
+- Pebble app uses the common webhook address `/api/v1/webhooks`; the old address keeps working and shows a hint.
+- Shipments: more states – label created, delayed, delivery attempt, returning, cancelled.
+- Shipment notes get tags from the mail analysis (purpose, project, occasion).
+- Mail check recognises advertising and newsletters; they are not imported.
+- Discarded advertising mails listed under E-Mail for 7 days (temporary cache only) and can be imported anyway.
+- Optional features switchable for the whole installation (Status → Configuration → Features): shipments with mail inbox, actions with agent.
+- Setup wizard: new step "Features"; new installations start with optional features off.
+
+### Fixed
+- Note detail showed "Recording and transcript" twice.
+
+### Changed
+- Webhook shipments: an already done shipment of the same order is matched, no duplicate.
+- Webhook shipments: long item titles are shortened by AI (remembered per title).
+- Delivery photo shown above the note text, cropped; tap opens it full size.
+- Webhook order events update the existing shipment of the order, never a second one.
+- Item images of shipments shown cropped (2-column grid), tap opens full size.
+- Webhook: only images of the shipment's own items are added (no images of other packages).
+- Webhook: an entry assigned to an existing shipment by AI is removed afterwards (no note per event).
+- Webhook: duplicate delivery photos are skipped (content hash).
+- Shipments (webhook, mail, MCP import): filled fields stay (items, prices, address, facts); only empty ones are filled, status changes.
+- One delivery photo per shipment; extra ones are removed.
+- Webhook shipments: status time is the carrier's time; an event without it only fills a shipment without status.
+- Ring usage: recording time chart opens per day by default.
+- Statistics page: "Advanced" is now "What data is sent"; settings collapsed while both switches are on.
+- Technical details of notes and plannings as tables with short labels; AI requests with time, prompt, model, tokens, $ and total.
+- Background AI calls (shipment details, agent titles and explanations, backfills, sorting) are now tied to their note and appear in its technical details.
+- Migration from 4.10: short-title entries become "low effort", analysis becomes "medium effort", "high effort" starts as a copy of analysis (own monthly limit), mail entries attach inactive to "low effort"; KI_BEREICHE stays untouched for downgrades.
+- Note: changes made to the old area setting after a downgrade are ignored once KI_CHANNELS exists.
+
 ## [4.10.0] - 2026-11-29
 
 ### New

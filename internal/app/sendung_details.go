@@ -89,6 +89,7 @@ func (a *App) addShipmentImages(sh *store.Shipment, imgs []shipImage) int {
 func (a *App) shipmentImages(jobID, shipID string, list []Medium) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	ctx = openai.WithTag(ctx, openai.Tag{Ref: jobID})
 	a.resolveMedia(ctx, list)
 	// Erst nach dem Laden neu lesen und nur die Medien fortschreiben (parallel laufen ggf. die Details).
 	j, err := a.DB.Job(jobID)
@@ -131,10 +132,11 @@ func (a *App) shipmentImages(jobID, shipID string, list []Medium) {
 	a.changed(j.ID)
 }
 
-// shipmentFacts: KI-Auswertung der Details; neue Eckdaten ersetzen gleichnamige, Links kommen ohne Dubletten dazu.
+// shipmentFacts: KI-Auswertung der Details; neue Eckdaten ergänzen nur Fehlendes, Links kommen ohne Dubletten dazu.
 func (a *App) shipmentFacts(jobID string, sh *store.Shipment, details string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	ctx = openai.WithTag(ctx, openai.Tag{Ref: jobID})
 	j, err := a.DB.Job(jobID)
 	if err != nil {
 		return
@@ -149,7 +151,7 @@ func (a *App) shipmentFacts(jobID string, sh *store.Shipment, details string) {
 			known = append(known, f[0]+": "+f[1])
 		}
 	}
-	res, err := a.respond(ctx, openai.Request{Area: openai.AreaDictation, Instructions: shipDetailsInstructions, MaxOutputTokens: 1500,
+	res, err := a.respond(ctx, openai.Request{Prompt: "sendung_details", Instructions: shipDetailsInstructions, MaxOutputTokens: 1500,
 		SchemaName: "sendung_details", Schema: shipDetailsSchema,
 		Input: fmt.Sprintf("Sendung:\n%s\n\nText:\n%s", strings.Join(known, "\n"), details)})
 	var out struct {
@@ -215,7 +217,7 @@ func (a *App) shipmentFacts(jobID string, sh *store.Shipment, details string) {
 	a.changed(j.ID)
 }
 
-// mergeFacts: neue Eckdaten ersetzen gleichnamige alte, übrige kommen hinten dazu (höchstens limit).
+// mergeFacts: neue Eckdaten füllen nur leere gleichnamige (vorhandene bleiben), übrige kommen hinten dazu (höchstens limit).
 func mergeFacts(old, add []Fact, limit int) []Fact {
 	out := slices.Clone(old)
 	if out == nil {
@@ -223,7 +225,9 @@ func mergeFacts(old, add []Fact, limit int) []Fact {
 	}
 	for _, f := range add {
 		if i := slices.IndexFunc(out, func(o Fact) bool { return strings.EqualFold(o.Name, f.Name) }); i >= 0 {
-			out[i] = f
+			if strings.TrimSpace(out[i].Wert) == "" {
+				out[i] = f // nur leere Eckdaten werden gefüllt
+			}
 		} else if len(out) < limit {
 			out = append(out, f)
 		}

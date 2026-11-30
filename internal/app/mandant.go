@@ -102,6 +102,8 @@ type App struct {
 	streams audioStreams // vorab geschickte Teile laufender Aufnahmen aus der Web-App
 
 	mailMu sync.Mutex // ein Abruf des Postfachs zur Zeit (Worker oder „Jetzt abrufen“)
+
+	webhookMu sync.Mutex // Liste, Stand und Ereignis-Kennungen der Webhooks (kv)
 }
 
 // Gründe, warum die Daten eines Nutzers nicht geöffnet sind.
@@ -271,6 +273,7 @@ func newApp(s *System, uid int64, db *store.Store, audioKey []byte) (*App, error
 	if err != nil {
 		return nil, err
 	}
+	db.HideArts(hiddenArts(cfg)...)
 	a := &App{System: s, UserID: uid, Cfg: cfg, DB: db, Notes: s.guardNotes(s.NewNotes(cfg), uid), audioKey: audioKey,
 		wake: make(chan struct{}, 1), hub: newHub(), sortFails: map[string]int{}}
 	if err := a.normalizeStoredTags(); err != nil {
@@ -345,6 +348,8 @@ func (s *System) Run(ctx context.Context) {
 	go s.BackupSchedule(ctx)
 	go s.TelemetrySchedule(ctx)
 	go s.ModelTemplateSchedule(ctx)
+	s.loadPriceList()
+	go s.PriceListSchedule(ctx)
 	s.startWhisper(ctx)
 	if s.hasOpenRouter() {
 		s.refreshORCatalogSoon(false) // nur, wenn der Katalog fehlt (höchstens alle 24 h)
@@ -398,22 +403,14 @@ func (s *System) Close() {
 }
 
 // pebbleAccess: Zugangsdaten der Pebble-App eines Nutzers (Klartext nur in seiner verschlüsselten Datenbank;
-// in system.db steht nur der Hash des Tokens zur Zuordnung).
+// in system.db steht nur der Hash des Tokens zur Zuordnung). Neue Nutzer bekommen sie unter pebbleAccessKey; beim
+// ersten Lesen der Webhook-Liste wird daraus ihr erster Eintrag (webhooks.go).
 type pebbleAccess struct {
 	Token  string `json:"token"`
 	Secret string `json:"secret"`
 }
 
 const pebbleAccessKey = "pebble_zugang"
-
-func (a *App) pebbleAccess() (pebbleAccess, error) {
-	var p pebbleAccess
-	v, err := a.DB.Get(pebbleAccessKey)
-	if err != nil || v == "" {
-		return p, err
-	}
-	return p, json.Unmarshal([]byte(v), &p)
-}
 
 // NewUser legt einen Nutzer vollständig an: Schlüssel (Datei + mit Code eingewickelt), verschlüsselte Datenbank,
 // Zugang der Pebble-App. Liefert die geöffnete App und den Wiederherstellungscode (nur jetzt im Klartext).

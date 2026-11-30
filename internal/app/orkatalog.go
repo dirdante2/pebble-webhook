@@ -33,7 +33,7 @@ const (
 	orCatalogBase    = "https://openrouter.ai/api/v1"
 	orCatalogBackoff = 24 * time.Hour
 	orMaxAge         = 365 * 24 * time.Hour
-	orCatalogVersion = 2 // erhöhen, wenn neue Felder dazukommen: ein älterer Katalog wird sofort neu abgerufen
+	orCatalogVersion = 3 // erhöhen, wenn neue Felder dazukommen (3: Channels statt Bereiche): ein älterer Katalog wird sofort neu abgerufen
 )
 
 // orModel: ein passendes Modell (USD; Tokens je 1 Mio., Transkription je Minute, Bilder je 1 Mio. Bild-Tokens).
@@ -55,7 +55,7 @@ func (m orModel) cost() float64 { return m.PriceIn + m.PriceOut + m.PriceMinute 
 type orCatalog struct {
 	Version int                  `json:"version"`
 	Time    time.Time            `json:"zeit"`
-	Areas   map[string][]orModel `json:"bereiche"` // je Bereich nach Preis aufsteigend
+	Areas   map[string][]orModel `json:"bereiche"` // je Channel nach Preis aufsteigend
 }
 
 // orSpread: bis zu n Modelle gleichmäßig über die Preisspanne (günstigstes bis teuerstes); die Seite rechnet genauso.
@@ -71,7 +71,7 @@ func orSpread(list []orModel, n int) []orModel {
 	return out
 }
 
-// defaultModel: Vorgabe beim Verbinden – das mittlere der gestreuten Modelle des Bereichs ("" = kein Katalog).
+// defaultModel: Vorgabe beim Verbinden – das mittlere der gestreuten Modelle des Channels ("" = kein Katalog).
 func (c *orCatalog) defaultModel(area string) string {
 	if c == nil {
 		return ""
@@ -83,7 +83,7 @@ func (c *orCatalog) defaultModel(area string) string {
 	return s[len(s)/2].ID
 }
 
-// defaults: Vorgabe je Bereich (für den Einrichtungsassistenten).
+// defaults: Vorgabe je Channel (für den Einrichtungsassistenten).
 func (c *orCatalog) defaults() map[string]string {
 	out := map[string]string{}
 	for area := range c.areasOrNil() {
@@ -138,7 +138,7 @@ func ensureORCatalog(ctx context.Context, db *store.System, force bool) *orCatal
 		logf("KI: OpenRouter-Katalog nicht gespeichert: %v", err)
 	}
 	logf("KI: OpenRouter-Katalog abgerufen (%d Text-, %d Transkriptions-, %d Bild-, %d Entscheidungsmodelle)",
-		len(n.Areas[config.AreaTitle]), len(n.Areas[config.AreaTranscribe]), len(n.Areas[config.AreaImage]), len(n.Areas[config.AreaDecision]))
+		len(n.Areas[config.ChannelLow]), len(n.Areas[config.ChannelTranscribe]), len(n.Areas[config.ChannelImage]), len(n.Areas[config.ChannelDecision]))
 	return n
 }
 
@@ -202,7 +202,7 @@ type orRawModel struct {
 	} `json:"architecture"`
 }
 
-// orArea: Bereich eines Modells laut seinen Fähigkeiten ("" = passt nirgends) und seine Preise.
+// orArea: Channel eines Modells laut seinen Fähigkeiten ("" = passt nirgends) und seine Preise.
 func orArea(m orRawModel, now time.Time) (string, orModel) {
 	out := orModel{ID: m.ID, Name: m.Name}
 	if strings.ContainsAny(m.ID, ":~") || strings.HasPrefix(m.ID, "openrouter/") || now.Sub(time.Unix(m.Created, 0)) > orMaxAge {
@@ -214,16 +214,16 @@ func orArea(m orRawModel, now time.Time) (string, orModel) {
 		p.f("prompt") > 0 && p.f("completion") > 0:
 		out.PriceIn, out.PriceOut, out.Context = round(p.f("prompt")*1e6), round(p.f("completion")*1e6), m.Context
 		out.Reasoning = slices.Contains(m.Params, "reasoning")
-		return config.AreaTitle, out
+		return config.ChannelLow, out
 	case slices.Contains(op, "transcription") && p.f("prompt") > 0 && p.f("completion") == 0:
 		out.PriceMinute = round(p.f("prompt") * 60) // Transkription ohne Ausgabepreis: prompt = USD je Sekunde Audio
-		return config.AreaTranscribe, out
+		return config.ChannelTranscribe, out
 	case slices.Contains(op, "image") && p.f("image_output") > 0:
 		out.PriceImageM = round(p.f("image_output") * 1e6)
-		return config.AreaImage, out
+		return config.ChannelImage, out
 	case slices.Contains(op, "decisions") && slices.Contains(in, "text") && p.f("prompt") > 0:
 		out.PriceIn, out.Context = round(p.f("prompt")*1e6), m.Context // Entscheidungsmodelle rechnen nach Eingabe-Tokens ab
-		return config.AreaDecision, out
+		return config.ChannelDecision, out
 	}
 	return "", out
 }
@@ -258,11 +258,11 @@ func fetchORCatalog(ctx context.Context) (*orCatalog, error) {
 		switch area {
 		case "":
 			continue
-		case config.AreaTitle:
+		case config.ChannelLow:
 			m.ZDR = zdrSchema[m.ID] // Datenschutz nur mit einem ZDR-Endpunkt, der JSON-Schema kann
-		case config.AreaImage:
+		case config.ChannelImage:
 			m.ZDR = zdrCount[m.ID] > 0
-		case config.AreaTranscribe, config.AreaDecision: // ZDR lässt sich hier nicht je Anfrage erzwingen
+		case config.ChannelTranscribe, config.ChannelDecision: // ZDR lässt sich hier nicht je Anfrage erzwingen
 			if zdrCount[m.ID] > 0 {
 				var ep struct {
 					Data struct {
@@ -280,7 +280,7 @@ func fetchORCatalog(ctx context.Context) (*orCatalog, error) {
 	for _, list := range areas {
 		sort.SliceStable(list, func(i, j int) bool { return list[i].cost() < list[j].cost() })
 	}
-	// Kurztitel, Auswertung und Recherche teilen dieselben Textmodelle.
-	areas[config.AreaDictation], areas[config.AreaResearch], areas[config.AreaMail] = areas[config.AreaTitle], areas[config.AreaTitle], areas[config.AreaTitle]
+	// Alle Text-Channels teilen dieselben Textmodelle.
+	areas[config.ChannelMid], areas[config.ChannelHigh], areas[config.ChannelResearch] = areas[config.ChannelLow], areas[config.ChannelLow], areas[config.ChannelLow]
 	return &orCatalog{Version: orCatalogVersion, Time: now.UTC(), Areas: areas}, nil
 }

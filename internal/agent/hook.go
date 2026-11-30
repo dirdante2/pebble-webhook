@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"pebble-webhook/internal/geheim"
 	"time"
 )
 
@@ -62,6 +63,10 @@ func (a *Agent) decide(r *http.Request, in hookRequest) hookAnswer {
 	// Unbekannt für die festen Regeln: der Server fragt das Entscheidungsmodell, ob es nur liest.
 	if a.readOnly(in.Tool, in.Input) {
 		return hookAnswer{Allow: true, Reason: "lesend (Entscheidungsmodell)"}
+	}
+	// Ändernd, aber genau vom Nutzer verlangt und ohne hohes Risiko (kein Löschen, kein Sammelbefehl mit Wirkung).
+	if a.matchesTask(in.Task, in.Tool, in.Input) {
+		return hookAnswer{Allow: true, Reason: "vom Auftrag gedeckt (Entscheidungsmodell)"}
 	}
 	b := make([]byte, 12)
 	rand.Read(b)
@@ -116,7 +121,7 @@ func (a *Agent) readOnly(tool string, input json.RawMessage) bool {
 	if ok {
 		return v
 	}
-	body, _ := json.Marshal(map[string]string{"werkzeug": tool, "eingabe": string(input)})
+	body, _ := json.Marshal(map[string]string{"werkzeug": tool, "eingabe": geheim.Mask(string(input))})
 	req, _ := http.NewRequest("POST", a.cfg.URL+"/api/agent/geraet/pruefen", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+a.cfg.Token)
 	req.Header.Set("Content-Type", "application/json")

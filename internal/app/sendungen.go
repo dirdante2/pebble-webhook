@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -31,6 +32,8 @@ type mailPackage struct {
 	StatusText string           `json:"status_text"`
 	StatusTime string           `json:"status_zeit"`
 	Expected   string           `json:"erwartet"`
+	Address    string           `json:"lieferadresse"`
+	DropPlace  string           `json:"ablageort"`
 	// Details: übrige Angaben als Text (nur MCP: Links, Summe, Lieferadresse …); die KI macht daraus Eckdaten und Links.
 	Details string `json:"details,omitempty"`
 	// Nur intern (MCP): Herkunft des Stands (mail | mcp) und „sicher ein weiteres Paket“.
@@ -43,12 +46,14 @@ var shipItemSchema = map[string]any{"type": "array", "items": map[string]any{
 	"properties": map[string]any{"name": map[string]any{"type": "string"}, "menge": map[string]any{"type": "integer"}, "preis": map[string]any{"type": "number"}}}}
 
 var mailSchema = map[string]any{
-	"type": "object", "additionalProperties": false, "required": []string{"titel", "pakete"},
+	"type": "object", "additionalProperties": false, "required": []string{"titel", "pakete", "tags", "neue_tags"},
 	"properties": map[string]any{
-		"titel": map[string]any{"type": "string"},
+		"titel":     map[string]any{"type": "string"},
+		"tags":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+		"neue_tags": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 		"pakete": map[string]any{"type": "array", "items": map[string]any{
 			"type": "object", "additionalProperties": false,
-			"required": []string{"haendler", "bestellnummer", "paketdienst", "sendungsnummer", "artikel", "status", "status_text", "status_zeit", "erwartet"},
+			"required": []string{"haendler", "bestellnummer", "paketdienst", "sendungsnummer", "artikel", "status", "status_text", "status_zeit", "erwartet", "lieferadresse", "ablageort"},
 			"properties": map[string]any{
 				"haendler":       map[string]any{"type": "string"},
 				"bestellnummer":  map[string]any{"type": "string"},
@@ -59,6 +64,8 @@ var mailSchema = map[string]any{
 				"status_text":    map[string]any{"type": "string"},
 				"status_zeit":    map[string]any{"type": "string"},
 				"erwartet":       map[string]any{"type": "string"},
+				"lieferadresse":  map[string]any{"type": "string"},
+				"ablageort":      map[string]any{"type": "string"},
 			}}},
 	},
 }
@@ -71,11 +78,14 @@ pakete: je Paket, dessen Stand die Mail meldet, ein Eintrag – nur bei Bestellb
 - paketdienst: DHL, Deutsche Post, Hermes, DPD, GLS, UPS, FedEx, Amazon (Amazon Logistics) oder der genannte Dienst; leer, wenn unbekannt.
 - sendungsnummer: Sendungs- bzw. Trackingnummer des Pakets genau wie in der Mail ohne Leerzeichen, sonst leer. Steht sie nur in einem Link, aus dem Link lesen.
 - artikel: die Artikel dieses Pakets mit Menge (Vorgabe 1), name höchstens 8 Wörter; leer, wenn die Mail keine nennt. preis: Einzelpreis in Euro als Zahl (bei Menge 2 und 20,00 € gesamt: 10), 0 wenn nicht genannt.
-- status: "bestellt" (Bestellung eingegangen, noch nicht verschickt), "versendet" (unterwegs, angekündigt), "in_zustellung" (heute in Zustellung), "abholbereit" (liegt in Filiale, Paketshop oder Packstation), "zugestellt" (beim Empfänger, Nachbarn oder Ablageort abgegeben), "problem" (Zustellung gescheitert, verspätet, beschädigt, zurück an Absender).
+- status: "bestellt" (Bestellung eingegangen, noch nicht verschickt), "etikett" (Versandetikett erstellt bzw. Versand angekündigt, Übergabe an den Paketdienst noch nicht bestätigt), "versendet" (vom Paketdienst übernommen, unterwegs), "verzoegert" (unterwegs, aber später als angekündigt), "in_zustellung" (heute in Zustellung), "zustellversuch" (Zustellung gescheitert, neuer Versuch oder Benachrichtigungskarte), "abholbereit" (liegt in Filiale, Paketshop oder Packstation), "zugestellt" (beim Empfänger, Nachbarn oder Ablageort abgegeben), "ruecksendung" (geht zurück an den Absender oder Rücksendung unterwegs), "storniert" (Bestellung storniert), "problem" (beschädigt, verloren oder sonstiges Problem).
 - status_text: der Stand in einem kurzen Satz mit den Einzelheiten (wo abgegeben, welche Filiale bis wann, was schiefging). Enthält die Mail eine Nachricht des Zustellers oder Händlers (z. B. „Paket liegt hinter der Gartentür“), sie wörtlich anhängen: „Nachricht des Zustellers: …“.
 - status_zeit: Zeitpunkt des Stands als "JJJJ-MM-TTTHH:MM", wenn die Mail ihn nennt, sonst leer.
 - erwartet: voraussichtlicher Zustelltag als "JJJJ-MM-TT" (bei Zeitraum der letzte Tag), sonst leer.
+- lieferadresse: die Lieferanschrift aus der Mail als Postadresse in einer Zeile „Straße Hausnummer, PLZ Ort“ (bei Packstation „Packstation Nummer, PLZ Ort“), ohne Empfängername; leer, wenn die Mail keine vollständige Anschrift nennt. Nie ein Ablageort, eine Abholfiliale oder ein Ortsname allein.
+- ablageort: wo das Paket abgelegt oder abgegeben wurde, kurz (z. B. „im Schuppen“, „beim Nachbarn Nr. 5“, „hinter der Gartentür“), sonst leer.
 titel: Kurztitel höchstens 6 Wörter, bei Paketen „Händler: Artikel“ oder „Paketdienst: Paket“, ohne Datum.
+` + tagRules + ` Bei Paketen zählt, wofür die Ware ist (Projekt, Raum, Anlass), nicht Händler oder Paketdienst.
 
 Regeln:
 - Nur was in der Mail steht; nichts erfinden. Nennt die Mail mehrere Pakete mit eigenen Sendungsnummern, je Paket ein Eintrag.
@@ -86,12 +96,14 @@ func (a *App) analyseMail(ctx context.Context, j *store.Job) (handled bool, err 
 	if j.CostUSD != nil && *j.CostUSD >= a.Cfg.ResearchLimitUSD {
 		return false, nil // Kostenlimit: die Notiz-Auswertung vermerkt es sichtbar
 	}
-	res, err := a.respond(ctx, openai.Request{Area: openai.AreaDictation, Instructions: mailInstructions, MaxOutputTokens: 2000,
+	res, err := a.respond(ctx, openai.Request{Prompt: "mail_auswertung", Instructions: mailInstructions, MaxOutputTokens: 2000,
 		SchemaName: "mail", Schema: mailSchema,
-		Input: fmt.Sprintf("Heute ist der %s.\nMail (#%d):\n%s", time.Now().Format("02.01.2006"), j.Nr, mailInput(j))})
+		Input: fmt.Sprintf("Heute ist der %s.\n%s\nMail (#%d):\n%s", time.Now().Format("02.01.2006"), a.tagHint(), j.Nr, mailInput(j))})
 	var out struct {
-		Titel  string        `json:"titel"`
-		Pakete []mailPackage `json:"pakete"`
+		Titel    string        `json:"titel"`
+		Pakete   []mailPackage `json:"pakete"`
+		Tags     []string      `json:"tags"`
+		NeueTags []string      `json:"neue_tags"`
 	}
 	if err == nil {
 		addCost(&j.CostUSD, res.Cost)
@@ -139,7 +151,7 @@ func (a *App) analyseMail(ctx context.Context, j *store.Job) (handled bool, err 
 			notes = append(notes, store.Preview(p.StatusText, 300))
 		}
 		if len(facts) == 0 {
-			for _, f := range [][2]string{{"Händler", p.Merchant}, {"Bestellnummer", p.OrderNo}, {"Paketdienst", p.Carrier}, {"Sendungsnummer", p.TrackingNo}, {"Status", shipStatusName(a, p.Status)}} {
+			for _, f := range [][2]string{{"Händler", p.Merchant}, {"Bestellnummer", p.OrderNo}, {"Paketdienst", p.Carrier}, {"Sendungsnummer", p.TrackingNo}, {"Status", shipStatusName(a, p.Status)}, {"Lieferadresse", cleanAddress(p.Address)}, {"Ablageort", p.DropPlace}} {
 				if v := strings.TrimSpace(f[1]); v != "" {
 					d.Eckdaten = append(d.Eckdaten, Fact{Name: a.T(f[0]), Wert: store.Preview(v, 80)})
 					facts = append(facts, f[0])
@@ -169,7 +181,29 @@ func (a *App) analyseMail(ctx context.Context, j *store.Job) (handled bool, err 
 	if err := a.attachMail(j.ID, ids); err != nil {
 		return false, err
 	}
+	a.tagShipmentNotes(ids, out.Tags, out.NeueTags)
 	return true, nil
+}
+
+// tagShipmentNotes: Tags der Mail-Auswertung an die Notizen der betroffenen Sendungen (Folgemails tragen keine
+// eigenen). Nur ergänzend: was der Nutzer gesetzt oder entfernt hat, bleibt.
+func (a *App) tagShipmentNotes(ids, chosen, proposed []string) {
+	if len(chosen)+len(proposed) == 0 {
+		return
+	}
+	done := map[string]bool{}
+	for _, id := range ids {
+		sh, err := a.DB.Shipment(id)
+		if err != nil || sh.JobID == "" || done[sh.JobID] {
+			continue
+		}
+		done[sh.JobID] = true
+		if err := a.applyAITags("job", sh.JobID, chosen, proposed); err != nil {
+			logf("Sendung %s: Tags: %v", id, err)
+			continue
+		}
+		a.tagsChanged("job", sh.JobID)
+	}
 }
 
 // attachMail: Hat die Mail keine eigene Sendung angelegt (nur einen Stand gemeldet), hängt sie an der Notiz der
@@ -267,14 +301,18 @@ func (a *App) applyPackage(ctx context.Context, j *store.Job, p mailPackage, mai
 		if sh.Merchant == "" {
 			sh.Merchant = p.Merchant
 		}
+		if addr := cleanAddress(p.Address); addr != "" && sh.Address == "" {
+			sh.Address = addr
+		}
 		return sh, "", a.storeShipment(sh)
 	case p.TrackingNo != "" && len(placeholders) == 1 && (len(p.Items) == 0 || sameItems(placeholders[0].Items, p.Items)):
 		// Versand der ganzen Bestellung.
 		sh := placeholders[0]
 		mergePackage(sh, p, at, true)
 		return sh, "", a.storeShipment(sh)
-	case p.TrackingNo != "" && len(placeholders) == 0:
-		// Alle bekannten Pakete der Bestellung haben schon eine Nummer: ein weiteres Paket.
+	case p.TrackingNo != "" && len(placeholders) == 0 && !a.webhookBound(open):
+		// Alle bekannten Pakete der Bestellung haben schon eine Nummer: ein weiteres Paket. Führt ein
+		// Webhook-Absender die Pakete, ist es eines davon (unter anderer Nummer) – dann wird zugeordnet.
 	case p.TrackingNo == "" && len(open) == 1:
 		// Stand ohne Sendungsnummer (z. B. Zustellung laut Händler), nur eine offene Sendung: die ist es.
 		sh := open[0]
@@ -317,15 +355,24 @@ func mergePackage(sh *store.Shipment, p mailPackage, at int64, withItems bool) {
 			*f.dst = f.v
 		}
 	}
-	if withItems && len(p.Items) > 0 && (len(sh.Items) == 0 || p.TrackingNo != "") {
-		sh.Items = keepPrices(sh.Items, p.Items)
+	// Ausgefüllte Felder bleiben (Artikel, Preise, Adresse): neu kommt nur, was fehlt. Nur der Stand ändert sich.
+	if len(sh.Items) == 0 && withItems {
+		sh.Items = p.Items
+	} else if withItems && p.TrackingNo != "" && sh.TrackingNo == "" && subsetItems(p.Items, sh.Items) {
+		sh.Items = keepPrices(sh.Items, p.Items) // erstes Paket einer Bestellung: die Sendung führt nur seine Artikel
 	} else if len(p.Items) > 0 {
-		sh.Items = keepPrices(p.Items, sh.Items) // Artikel bleiben, Preise gleichnamiger Artikel kommen dazu
+		sh.Items = keepPrices(p.Items, sh.Items) // Artikel bleiben, fehlende Preise gleichnamiger Artikel kommen dazu
 	}
 	if exp := parseExpected(p.Expected); exp > 0 {
 		sh.ExpectedAt = exp
 	}
+	if addr := cleanAddress(p.Address); addr != "" && sh.Address == "" {
+		sh.Address = addr
+	}
 	if sh.Status == "" || at >= sh.StatusAt {
+		if dp := store.Preview(strings.TrimSpace(p.DropPlace), 120); dp != "" || p.Status != sh.Status {
+			sh.DropPlace = dp // Ablageort gehört zum Stand: neuer Stand ohne Ablageort löscht den alten
+		}
 		src := p.Source
 		if src == "" {
 			src = "mail"
@@ -364,7 +411,7 @@ func (a *App) assignPackage(ctx context.Context, j *store.Job, p mailPackage, at
 		cs = append(cs, cand{sh.ID, sh.TrackingNo, sh.Status, sh.Items})
 	}
 	in, _ := json.Marshal(map[string]any{"paket": p, "sendungen": cs})
-	res, err := a.respond(ctx, openai.Request{Area: openai.AreaDictation, Instructions: shipAssignInstructions, MaxOutputTokens: 1000,
+	res, err := a.respond(ctx, openai.Request{Prompt: "sendung_zuordnen", Instructions: shipAssignInstructions, MaxOutputTokens: 1000,
 		SchemaName: "sendung_zuordnen", Schema: shipAssignSchema, Input: string(in)})
 	var out struct {
 		Ziel string `json:"ziel"`
@@ -393,7 +440,7 @@ func (a *App) assignPackage(ctx context.Context, j *store.Job, p mailPackage, at
 		mergePackage(sh, p, at, p.TrackingNo != "")
 		return sh, "", a.storeShipment(sh)
 	}
-	if out.Ziel == "neu" && p.TrackingNo != "" {
+	if out.Ziel == "neu" && p.TrackingNo != "" && !a.webhookBound(open) {
 		// Teillieferung: neues Paket; die Platzhalter behalten nur ihren Rest, ein leerer fällt weg.
 		for _, r := range out.Rest {
 			ph := byID[r.ID]
@@ -449,7 +496,7 @@ func (a *App) storeShipment(sh *store.Shipment) error {
 	}
 	title := ""
 	switch {
-	case (prev == nil || prev.Status != sh.Status) && (sh.Status == store.ShipDelivered || sh.Status == store.ShipPickup || sh.Status == store.ShipProblem):
+	case (prev == nil || prev.Status != sh.Status) && slices.Contains(shipNotifyStates, sh.Status):
 		title = a.T("Sendung:") + " " + shipStatusName(a, sh.Status)
 	case prev != nil && prev.ExpectedAt > 0 && sh.ExpectedAt > prev.ExpectedAt && sh.Status != store.ShipDelivered:
 		title = a.T("Sendung verspätet sich")
@@ -467,7 +514,7 @@ func (a *App) storeShipment(sh *store.Shipment) error {
 	return nil
 }
 
-// shipmentNote legt die Notiz einer Sendung ohne Mail an (Meldung über MCP): fertig ausgewertet, Art sendung.
+// shipmentNote legt die Notiz einer Sendung ohne Mail an (Meldung über MCP oder Webhook): fertig ausgewertet, Art sendung.
 func (a *App) shipmentNote(sh *store.Shipment) error {
 	now := store.Now()
 	if sh.ID == "" {
@@ -479,7 +526,7 @@ func (a *App) shipmentNote(sh *store.Shipment) error {
 	}
 	title = store.Preview(title, 80)
 	var facts []string
-	for _, f := range [][2]string{{"Händler", sh.Merchant}, {"Bestellnummer", sh.OrderNo}, {"Paketdienst", sh.Carrier}, {"Sendungsnummer", sh.TrackingNo}} {
+	for _, f := range [][2]string{{"Händler", sh.Merchant}, {"Bestellnummer", sh.OrderNo}, {"Paketdienst", sh.Carrier}, {"Sendungsnummer", sh.TrackingNo}, {"Lieferadresse", sh.Address}, {"Ablageort", sh.DropPlace}} {
 		if f[1] != "" {
 			facts = append(facts, a.T(f[0])+": "+f[1])
 		}
@@ -487,8 +534,12 @@ func (a *App) shipmentNote(sh *store.Shipment) error {
 	d := Dictation{Art: "sendung", Titel: title, Notiz: sh.StatusText, Sendungen: []string{sh.ID}, Eckdaten: []Fact{}, Hinweise: []string{},
 		Punkte: []DictItem{}, Quellen: []Source{}, Fragen: []Question{}}
 	data, _ := json.Marshal(d)
-	j := &store.Job{ID: store.NewID(), Source: "mcp", Trigger: "mcp", Mode: "diktat", ReceivedAt: now, RecordedAt: now,
-		State: store.StateDone, Title: title, Transcript: strings.Join(append([]string{a.T("Sendung (über MCP gemeldet)")}, facts...), "\n"),
+	source, head := "mcp", a.T("Sendung (über MCP gemeldet)")
+	if sh.StatusSource == "webhook" {
+		source, head = "webhook", a.T("Sendung (über Webhook gemeldet)")
+	}
+	j := &store.Job{ID: store.NewID(), Source: source, Trigger: source, Mode: "diktat", ReceivedAt: now, RecordedAt: now,
+		State: store.StateDone, Title: title, Transcript: strings.Join(append([]string{head}, facts...), "\n"),
 		Result: string(data)}
 	j.DeliveryID = "sendung-" + sh.ID
 	if _, err := a.DB.InsertJob(j); err != nil {
@@ -610,9 +661,41 @@ func parseExpected(s string) int64 {
 	return 0
 }
 
+// cleanAddress: Lieferadresse in einer Zeile (Zeilenumbrüche → Komma, doppelte Leerzeichen weg).
+func cleanAddress(s string) string {
+	var parts []string
+	for _, l := range strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if l = strings.Join(strings.Fields(l), " "); l != "" {
+			parts = append(parts, strings.Trim(l, ", "))
+		}
+	}
+	return store.Preview(strings.Join(parts, ", "), 160)
+}
+
+// Postadresse: Straße mit Hausnummer (oder Packstation/Postfach mit Nummer) und fünfstellige PLZ mit Ort.
+var (
+	reStreet  = regexp.MustCompile(`(?i)(\p{L}[\p{L}.\- ]*\s+\d+\s*[a-z]?\b|packstation\s*\d+|postfach\s*\d+)`)
+	reZipCity = regexp.MustCompile(`\b\d{5}\s+\p{L}`)
+)
+
+// addressProblem: sichtbarer Hinweis, wenn die Lieferadresse fehlt oder keine vollständige Postadresse ist; "" = in Ordnung.
+func (a *App) addressProblem(addr string) string {
+	switch {
+	case addr == "":
+		return a.T("Lieferadresse fehlt")
+	case !reStreet.MatchString(addr) || !reZipCity.MatchString(addr):
+		return a.T("Lieferadresse unvollständig (Straße mit Hausnummer, PLZ und Ort)")
+	}
+	return ""
+}
+
+// shipNotifyStates: Stände, deren Eintreten eine Benachrichtigung auslöst.
+var shipNotifyStates = []string{store.ShipDelivered, store.ShipPickup, store.ShipAttempt, store.ShipReturn, store.ShipCancelled, store.ShipProblem}
+
 // Status → Anzeige.
-var shipStatusNames = map[string]string{store.ShipOrdered: "Bestellt", store.ShipShipped: "Versendet", store.ShipOutForDel: "In Zustellung",
-	store.ShipPickup: "Zur Abholung bereit", store.ShipDelivered: "Zugestellt", store.ShipProblem: "Problem"}
+var shipStatusNames = map[string]string{store.ShipOrdered: "Bestellt", store.ShipLabel: "Etikett erstellt", store.ShipShipped: "Versendet",
+	store.ShipDelayed: "Verzögert", store.ShipOutForDel: "In Zustellung", store.ShipAttempt: "Zustellversuch", store.ShipPickup: "Zur Abholung bereit",
+	store.ShipDelivered: "Zugestellt", store.ShipReturn: "Rücksendung", store.ShipCancelled: "Storniert", store.ShipProblem: "Problem"}
 
 func shipStatusName(a *App, s string) string {
 	if n := shipStatusNames[s]; n != "" {
@@ -652,7 +735,8 @@ func (a *App) shipmentJSON(sh *store.Shipment) map[string]any {
 	return map[string]any{"id": sh.ID, "haendler": sh.Merchant, "bestellnummer": sh.OrderNo, "paketdienst": sh.Carrier,
 		"sendungsnummer": sh.TrackingNo, "link": a.shipmentLink(sh), "artikel": sh.Items, "status": sh.Status,
 		"status_name": shipStatusName(a, sh.Status), "status_text": sh.StatusText, "status_zeit": sh.StatusAt, "erwartet": sh.ExpectedAt,
-		"unklar": sh.Unclear, "status_quelle": sh.StatusSource, "erledigt": sh.DoneAt, "angelegt": sh.CreatedAt, "notiz": sh.JobID}
+		"unklar": sh.Unclear, "status_quelle": sh.StatusSource, "erledigt": sh.DoneAt, "angelegt": sh.CreatedAt, "notiz": sh.JobID,
+		"adresse": sh.Address, "adresse_hinweis": a.addressProblem(sh.Address), "ablageort": sh.DropPlace}
 }
 
 func shipStatusOptions(a *App) []map[string]string {
@@ -711,6 +795,8 @@ func (a *App) handleShipmentSave(w http.ResponseWriter, r *http.Request) {
 		Items      []store.ShipItem `json:"artikel"`
 		Status     string           `json:"status"`
 		StatusText string           `json:"status_text"`
+		Address    string           `json:"adresse"`
+		DropPlace  string           `json:"ablageort"`
 	}
 	if readJSON(r, &in) != nil || !slices.Contains(store.ShipStates, in.Status) {
 		writeErr(w, 400, "ungueltig", "Angaben nicht lesbar")
@@ -724,6 +810,7 @@ func (a *App) handleShipmentSave(w http.ResponseWriter, r *http.Request) {
 	}
 	sh.Merchant, sh.OrderNo, sh.Carrier = store.Preview(strings.TrimSpace(in.Merchant), 120), store.Preview(strings.TrimSpace(in.OrderNo), 80), store.Preview(strings.TrimSpace(in.Carrier), 60)
 	sh.TrackingNo, sh.Items = store.Preview(in.TrackingNo, 60), cleanShipItems(in.Items)
+	sh.Address, sh.DropPlace = cleanAddress(in.Address), store.Preview(strings.TrimSpace(in.DropPlace), 120)
 	if in.Status != sh.Status || strings.TrimSpace(in.StatusText) != sh.StatusText {
 		sh.Status, sh.StatusText, sh.StatusAt, sh.StatusSource = in.Status, store.Preview(strings.TrimSpace(in.StatusText), 300), store.Now(), "manuell"
 	}
@@ -846,6 +933,9 @@ func (a *App) syncShipmentItems(sh *store.Shipment) error {
 // backfillShipments (Start): Sendungen ohne Notiz (vor Schema 6) bekommen eine – die erste ihrer Mails, sonst eine
 // neue; weitere Mails hängen an ihr, ihr Erledigt-Stand geht an die Notiz, die Punkte ziehen nach. Sonst nichts zu tun.
 func (a *App) backfillShipments() {
+	if a.Cfg.ShipmentsOff {
+		return
+	}
 	orphans, err := a.DB.ShipmentsWithoutJob()
 	if err != nil {
 		logf("Sendungen nachtragen: %v", err)
@@ -884,4 +974,21 @@ func (a *App) backfillShipments() {
 			logf("Sendung %s: Listenpunkte: %v", sh.ID, err)
 		}
 	}
+}
+
+// subsetItems: jeder Artikel von part steht (nach Namen) auch in whole, und part ist kleiner.
+func subsetItems(part, whole []store.ShipItem) bool {
+	if len(part) == 0 || len(part) >= len(whole) {
+		return false
+	}
+	names := map[string]bool{}
+	for _, it := range whole {
+		names[strings.ToLower(strings.TrimSpace(it.Name))] = true
+	}
+	for _, it := range part {
+		if !names[strings.ToLower(strings.TrimSpace(it.Name))] {
+			return false
+		}
+	}
+	return true
 }

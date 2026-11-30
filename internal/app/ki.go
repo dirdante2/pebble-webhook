@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -15,11 +16,12 @@ import (
 	"pebble-webhook/internal/openai"
 )
 
-// NewAI baut je Bereich die Reihenfolge der Einträge aus Zugängen und Bereichen: OpenAI über die Responses-API,
-// Dienst und Lokal über Chat-Completions; Websuche je Eintrag (Suche des Anbieters, SearXNG-Zugang).
+// NewAI baut je Channel die Reihenfolge der Einträge aus Zugängen und Channels und die Prompt-Zuordnung:
+// OpenAI über die Responses-API, Dienst und Lokal über Chat-Completions; Websuche je Eintrag (Suche des Anbieters,
+// SearXNG-Zugang).
 func NewAI(ai config.AI, ledger openai.Ledger) *openai.Router {
-	r := &openai.Router{Areas: map[string][]*openai.Step{}, Ledger: ledger}
-	for area, list := range ai.Areas {
+	r := &openai.Router{Channels: map[string][]*openai.Step{}, Prompts: config.PromptChannels(ai.Prompts), Ledger: ledger}
+	for area, list := range ai.Channels {
 		for _, e := range list {
 			acc := ai.Access(e.Access)
 			if acc == nil || e.Off || acc.Type() == nil { // Whisper und Pebble-Text führt die App selbst; inaktive nie
@@ -36,13 +38,26 @@ func NewAI(ai config.AI, ledger openai.Ledger) *openai.Router {
 					cl.SearchURL = sx.URL
 				}
 			}
-			r.Areas[area] = append(r.Areas[area], &openai.Step{ID: e.ID, Name: acc.Name, Client: cl, Model: e.Model,
+			step := &openai.Step{ID: e.ID, Name: acc.Name, Client: cl, Model: e.Model,
 				PriceIn: orZero(e.PriceIn), PriceOut: orZero(e.PriceOut), PriceSearch: orZero(e.PriceSearch), PriceMinute: orZero(e.PriceMinute),
-				PriceImage: orZero(e.PriceImage), Limit: e.LimitMonth, Effort: e.Effort, NoPrices: acc.Cloud() && !hasPrices(area, e)})
+				PriceImage: orZero(e.PriceImage), Limit: e.LimitMonth, Effort: e.Effort, NoPrices: acc.Cloud() && !hasPrices(area, e)}
+			// Feste Preise: aus der Preisliste des Anbieters (bzw. dem Code), nicht aus dem Eintrag.
+			if t.FixedPrices() {
+				m, ok := t.Price(area, e.Model)
+				step.PriceIn, step.PriceCached, step.PriceOut, step.PriceMinute, step.PriceImage = m.PriceIn, m.PriceCached, m.PriceOut, m.PriceMinute, m.PriceImage
+				step.PriceSearch, step.NoPrices = 0, !ok
+				if slices.Contains(e.Search, "anbieter") {
+					step.PriceSearch = m.PriceSearch
+				}
+			}
+			r.Channels[area] = append(r.Channels[area], step)
 		}
 	}
 	return r
 }
+
+// promptChannel: der aufgelöste Channel eines Prompts (Vorgabe plus gespeicherte Abweichung).
+func (a *App) promptChannel(id string) string { return config.PromptChannels(a.KI().AI.Prompts)[id] }
 
 // kiLive: was das Speichern unter KI im laufenden Dienst ändert.
 type kiLive struct {
@@ -61,7 +76,8 @@ func (s *System) SetKI(c *config.Config) {
 }
 
 // liveKeys: Einstellungen, die das Speichern unter KI ohne Neustart übernimmt.
-var liveKeys = map[string]bool{"KI_ZUGAENGE": true, "KI_BEREICHE": true, "WHISPER_MODEL": true, "WHISPER_KEEP_MINUTES": true}
+var liveKeys = map[string]bool{"KI_ZUGAENGE": true, "KI_BEREICHE": true, "KI_CHANNELS": true, "KI_PROMPT_CHANNELS": true,
+	"WHISPER_MODEL": true, "WHISPER_KEEP_MINUTES": true}
 
 // applyKI übernimmt neue KI-Einstellungen im laufenden Dienst: Router tauschen, Stand setzen und – wenn Whisper
 // genutzt wird – das Modell im Hintergrund laden. Bis es da ist, warten die Transkriptionen (siehe whisperLoading);
@@ -85,16 +101,17 @@ func (s *System) aiView() map[string]any {
 		acc = append(acc, map[string]any{"id": a.ID, "name": a.Name, "art": a.Kind, "adresse": a.URL, "schluessel_gesetzt": a.Key != ""})
 	}
 	spent := map[string]float64{}
-	for _, list := range ki.Areas {
+	for _, list := range ki.Channels {
 		for _, e := range list {
 			spent[e.ID] = s.DB.Spent(e.ID)
 		}
 	}
-	areas := ki.Areas
-	if areas == nil {
-		areas = map[string][]config.AIEntry{}
+	channels := ki.Channels
+	if channels == nil {
+		channels = map[string][]config.AIEntry{}
 	}
-	return map[string]any{"zugaenge": acc, "bereiche": areas, "verbrauch": spent, "arten": config.ProviderTypes}
+	return map[string]any{"zugaenge": acc, "channels": channels, "verbrauch": spent, "arten": config.ProviderTypesView(),
+		"prompts": promptsView(ki.Prompts), "preisliste": priceListView()}
 }
 
 // handleAI: GET /api/ki – Zugänge, Bereiche, Monatskosten, dazu die übrigen KI-Felder und Whisper.
@@ -123,15 +140,15 @@ func (s *System) handleAI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-// handleAISave: PUT /api/ki – Zugänge und Bereiche (ganz) und einzelne Felder; ein leerer Schlüssel behält den
+// handleAISave: PUT /api/ki – Zugänge und Channels (ganz) und einzelne Felder; ein leerer Schlüssel behält den
 // gespeicherten des Zugangs. Prüft wie die übrigen Einstellungen und startet den Dienst neu.
 func (s *System) handleAISave(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Zugaenge []config.AIAccess           `json:"zugaenge"`
-		Bereiche map[string][]config.AIEntry `json:"bereiche"`
+		Channels map[string][]config.AIEntry `json:"channels"`
 		Werte    map[string]string           `json:"werte"`
 	}
-	if readJSON(r, &in) != nil || in.Zugaenge == nil || in.Bereiche == nil {
+	if readJSON(r, &in) != nil || in.Zugaenge == nil || in.Channels == nil {
 		writeErr(w, 400, "ungueltig", "Werte nicht lesbar")
 		return
 	}
@@ -142,12 +159,52 @@ func (s *System) handleAISave(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.saveAI(w, in.Zugaenge, in.Bereiche, in.Werte, nil)
+	s.saveAI(w, in.Zugaenge, in.Channels, nil, in.Werte, nil)
 }
 
-// saveAI schreibt Zugänge und Bereiche (ganz) samt einzelnen Feldern, prüft wie beim Start und übernimmt sie –
-// ohne Neustart, wenn sich nur KI und Whisper ändern. extra ergänzt die Antwort.
-func (s *System) saveAI(w http.ResponseWriter, zugaenge []config.AIAccess, bereiche map[string][]config.AIEntry, werte map[string]string, extra map[string]any) {
+// promptsView: die Prompt-Registry mit aufgelöster Zuordnung für die Oberfläche (Titel und Texte übersetzt).
+func promptsView(overrides map[string]string) []map[string]any {
+	resolved := config.PromptChannels(overrides)
+	out := []map[string]any{}
+	for _, p := range config.Prompts {
+		out = append(out, map[string]any{"id": p.ID, "titel": i18n.T(p.Title), "text": i18n.T(p.Text),
+			"vorgabe": p.Channel, "channel": resolved[p.ID], "fest": p.Fixed, "erlaubt": p.AllowedChannels()})
+	}
+	return out
+}
+
+// handleAIPromptsSave: PUT /api/ki/prompts – die Zuordnung Prompt → Channel (nur Abweichungen werden gespeichert);
+// übernimmt live über denselben Weg wie das Speichern unter KI.
+func (s *System) handleAIPromptsSave(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Zuordnung map[string]string `json:"zuordnung"`
+	}
+	if readJSON(r, &in) != nil || in.Zuordnung == nil {
+		writeErr(w, 400, "ungueltig", "Werte nicht lesbar")
+		return
+	}
+	// Nur echte Abweichungen speichern; neue Prompts künftiger Versionen folgen so automatisch ihrer Vorgabe.
+	overrides := map[string]string{}
+	for id, c := range in.Zuordnung {
+		p := config.PromptByID(id)
+		if p == nil {
+			writeErr(w, 400, "ungueltig", i18n.Tf("Unbekannter Prompt „%s“", id))
+			return
+		}
+		if c != p.Channel {
+			overrides[id] = c
+		}
+	}
+	ki := s.KI().AI
+	s.saveAI(w, ki.Accesses, ki.Channels, overrides, nil, nil)
+}
+
+// saveAI schreibt Zugänge und Channels (ganz) samt einzelnen Feldern, prüft wie beim Start und übernimmt sie –
+// ohne Neustart, wenn sich nur KI und Whisper ändern. extra ergänzt die Antwort. KI_BEREICHE (bis 4.10) bleibt
+// unangetastet stehen – ein Downgrade liest den alten Stand; Änderungen daran ignoriert das erneute Upgrade.
+// prompts: neue Prompt-Zuordnung (nur Abweichungen); nil = gespeicherte behalten. Geht nicht über werte, weil
+// mergeSettings versteckte Felder verwirft.
+func (s *System) saveAI(w http.ResponseWriter, zugaenge []config.AIAccess, channels map[string][]config.AIEntry, prompts map[string]string, werte map[string]string, extra map[string]any) {
 	old, err := s.DB.Settings()
 	if err != nil {
 		writeErr(w, 500, "speicher", "Datenbankfehler")
@@ -155,8 +212,12 @@ func (s *System) saveAI(w http.ResponseWriter, zugaenge []config.AIAccess, berei
 	}
 	merged := mergeSettings(old, werte, scopeSystem)
 	acc, _ := json.Marshal(zugaenge)
-	areas, _ := json.Marshal(bereiche)
-	merged["KI_ZUGAENGE"], merged["KI_BEREICHE"] = string(acc), string(areas)
+	chans, _ := json.Marshal(channels)
+	merged["KI_ZUGAENGE"], merged["KI_CHANNELS"] = string(acc), string(chans)
+	if prompts != nil {
+		raw, _ := json.Marshal(prompts)
+		merged["KI_PROMPT_CHANNELS"] = string(raw)
+	}
 	boot := config.Bootstrap{Listen: s.Cfg.Listen, DataDir: s.Cfg.DataDir, MediaDir: s.Cfg.MediaDir, BackupDir: s.Cfg.BackupDir, KeyDir: s.Cfg.KeyDir}
 	cfg, err := config.FromValues(boot, func(k string) string { return merged[k] })
 	if err != nil {
@@ -206,6 +267,9 @@ func (s *System) handleAICheck(w http.ResponseWriter, r *http.Request) {
 	default:
 		if a.Kind == "openrouter" {
 			ensureORCatalog(r.Context(), s.DB, true) // „Prüfen“ holt auch den Katalog der Modelle neu
+		}
+		if a.Kind == "openai" {
+			s.priceListTick(r.Context(), time.Now(), true) // „Prüfen“ holt auch die Preisliste neu
 		}
 		var models []string
 		if models, err = listModels(r.Context(), a.URL, a.Key); err == nil {
@@ -282,9 +346,9 @@ func checkSearx(ctx context.Context, base string) error {
 // hasPrices: Eintrag trägt die Preise, die sein Bereich zum Rechnen braucht.
 func hasPrices(area string, e config.AIEntry) bool {
 	switch area {
-	case config.AreaTranscribe:
+	case config.ChannelTranscribe:
 		return e.PriceMinute != nil
-	case config.AreaImage:
+	case config.ChannelImage:
 		return e.PriceImage != nil
 	}
 	return e.PriceIn != nil && e.PriceOut != nil

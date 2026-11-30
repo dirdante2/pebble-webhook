@@ -77,7 +77,7 @@ func (a *App) handleMCP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		mcpReply(w, req.ID, map[string]any{}, nil)
 	case "tools/list":
-		mcpReply(w, req.ID, map[string]any{"tools": mcpLocalize(append(append(append(append([]map[string]any{}, mcpTools...), mcpToolsNotes...), mcpToolsCreate...), mcpToolsCleanup...))}, nil)
+		mcpReply(w, req.ID, map[string]any{"tools": mcpLocalize(a.mcpToolList())}, nil)
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`
@@ -170,7 +170,31 @@ func (a *App) mcpItems() ([]*store.List, []mcpItem, error) {
 	return lists, items, nil
 }
 
+// mcpToolList: alle Werkzeuge ohne die ausgeschalteter Funktionen.
+func (a *App) mcpToolList() []map[string]any {
+	var out []map[string]any
+	for _, t := range append(append(append(append([]map[string]any{}, mcpTools...), mcpToolsNotes...), mcpToolsCreate...), mcpToolsCleanup...) {
+		if !a.mcpToolOn(t["name"].(string)) {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// mcpToolOn: Werkzeug gehört zu keiner ausgeschalteten Funktion.
+func (a *App) mcpToolOn(name string) bool {
+	switch name {
+	case "sendungen", "sendungen_melden":
+		return !a.Cfg.ShipmentsOff
+	}
+	return true
+}
+
 func (a *App) mcpCall(name string, raw json.RawMessage) (string, error) {
+	if !a.mcpToolOn(name) {
+		return "", i18n.Errorf("Diese Funktion ist ausgeschaltet")
+	}
 	// Eigene Argumente (punkte sind hier Objekte, nicht Kennungen).
 	switch name {
 	case "notizen_importieren":

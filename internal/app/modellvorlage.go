@@ -29,18 +29,19 @@ const (
 	templateCheckInterval = 7 * 24 * time.Hour
 )
 
-// ratingKinds: je Bereich die Art der Bewertung und ihre Kennzahlen (erste = Qualität), wie KI_BEWERTUNG in app.js.
+// ratingKinds: je Channel die Art der Bewertung und ihre Kennzahlen (erste = Qualität), wie KI_BEWERTUNG in app.js.
+// Aufwand niedrig sortiert zuerst nach Tempo (kleine, schnelle Modelle), mittel und hoch nach Intelligenz.
 var ratingKinds = map[string]struct {
 	Kind    string
 	Metrics []string
 }{
-	config.AreaTitle:      {"text", []string{"intelligenz", "token_je_s", "erste_antwort_s"}},
-	config.AreaMail:       {"text", []string{"intelligenz", "token_je_s", "erste_antwort_s"}},
-	config.AreaDictation:  {"text", []string{"intelligenz", "token_je_s", "erste_antwort_s"}},
-	config.AreaResearch:   {"text", []string{"intelligenz", "token_je_s", "erste_antwort_s"}},
-	config.AreaDecision:   {"entscheidung", []string{"entscheidung_index", "zeit_je_aufgabe_s"}},
-	config.AreaImage:      {"bild", []string{"elo"}},
-	config.AreaTranscribe: {"transkription", []string{"wer_index"}},
+	config.ChannelLow:        {"text", []string{"token_je_s", "intelligenz", "erste_antwort_s"}},
+	config.ChannelMid:        {"text", []string{"intelligenz", "token_je_s", "erste_antwort_s"}},
+	config.ChannelHigh:       {"text", []string{"intelligenz", "token_je_s", "erste_antwort_s"}},
+	config.ChannelResearch:   {"text", []string{"intelligenz", "token_je_s", "erste_antwort_s"}},
+	config.ChannelDecision:   {"entscheidung", []string{"entscheidung_index", "zeit_je_aufgabe_s"}},
+	config.ChannelImage:      {"bild", []string{"elo"}},
+	config.ChannelTranscribe: {"transkription", []string{"wer_index"}},
 }
 
 // lowerBetter: Kennzahlen, bei denen weniger besser ist.
@@ -269,8 +270,8 @@ func suggest(cat *orCatalog, an *modelAnalysis, area string, e config.AIEntry) *
 func (s *System) modelSuggestions(cat *orCatalog, an *modelAnalysis) []modelSuggestion {
 	ai := s.KI().AI
 	var out []modelSuggestion
-	for _, area := range config.AIAreas {
-		for _, e := range ai.Areas[area] {
+	for _, area := range config.AIChannels {
+		for _, e := range ai.Channels[area] {
 			if acc := ai.Access(e.Access); acc == nil || acc.Kind != "openrouter" {
 				continue
 			}
@@ -285,7 +286,7 @@ func (s *System) modelSuggestions(cat *orCatalog, an *modelAnalysis) []modelSugg
 // hasTemplates: ein OpenRouter-Eintrag trägt eine Vorlage.
 func (s *System) hasTemplates() bool {
 	ai := s.KI().AI
-	for _, list := range ai.Areas {
+	for _, list := range ai.Channels {
 		for _, e := range list {
 			if acc := ai.Access(e.Access); acc != nil && acc.Kind == "openrouter" && !e.Template.Empty() {
 				return true
@@ -317,13 +318,10 @@ func (s *System) notifySuggestions(list []modelSuggestion, push bool) {
 		if done[x.Entry] == x.Model || !push {
 			continue
 		}
-		page := x.Area
-		if page == config.AreaResearch {
-			page = "webrecherche"
-		}
+		page := x.Area // Seiten-Slug = Channel-Kennung
 		for _, app := range s.Apps() {
 			if u, err := s.DB.User(app.UserID); err == nil && u.Admin() {
-				app.notify(config.NotifyModels, app.T("Besseres KI-Modell"), app.Tf("Vorschlag für %s: %s", app.T(areaTitle[x.Area]), x.Name), "/status/ki/"+page+"/"+x.Access)
+				app.notify(config.NotifyModels, app.T("Besseres KI-Modell"), app.Tf("Vorschlag für %s: %s", app.T(areaTitle(x.Area)), x.Name), "/status/ki/"+page+"/"+x.Access)
 			}
 		}
 	}
@@ -339,9 +337,8 @@ func loadedORCatalog(v any) *orCatalog {
 	return c
 }
 
-// areaTitle: Name des Bereichs in der Meldung.
-var areaTitle = map[string]string{config.AreaTranscribe: "Transkription", config.AreaTitle: "Kurztitel", config.AreaMail: "E-Mail lesen",
-	config.AreaDictation: "Auswertung & Sortierung", config.AreaResearch: "Webrecherche", config.AreaImage: "Bilder", config.AreaDecision: "Entscheidung"}
+// areaTitle: Name des Channels in der Meldung.
+func areaTitle(c string) string { return config.ChannelLabel(c) }
 
 // ModelTemplateSchedule: prüft stündlich, ob die Wochenprüfung der Vorlagen fällig ist.
 func (s *System) ModelTemplateSchedule(ctx context.Context) {

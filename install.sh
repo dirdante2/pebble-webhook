@@ -454,6 +454,10 @@ RestartSec=3
 TimeoutStopSec=30
 StateDirectory=pebble-webhook
 StateDirectoryMode=0750
+# Flüchtiger Zwischenspeicher (verworfene Werbe-Mails): tmpfs, übersteht Neustart/Deploy, weg nach Reboot.
+RuntimeDirectory=pebble-webhook
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 UMask=0027
 ReadWritePaths=-/srv/pebble-audio -/srv/pebble-medien -$MEDIA_DIR -$BACKUP_DIR -$KEY_DIR
 NoNewPrivileges=true

@@ -4,14 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"strings"
 
 	"pebble-webhook/internal/i18n"
 )
-
-// AreaDecision: Entscheidungsmodelle (wie config.AreaDecision).
-const AreaDecision = "entscheidung"
 
 // Entscheidungen über die Decisions-API von OpenRouter (POST /api/alpha/decisions): statt Text liefert das Modell zu
 // einem Zustand (state) je Frage eine typisierte Antwort mit Wahrscheinlichkeiten. Ablauf:
@@ -60,18 +58,46 @@ func (c *Client) Decide(ctx context.Context, model, state string, questions map[
 	return out.Answers, u.In, reportedCost(out.Usage), nil
 }
 
-// Decide: Entscheidung über die Einträge des Bereichs Entscheidung; Kosten meldet der Anbieter (nil = unbekannt).
-func (r *Router) Decide(ctx context.Context, state string, questions map[string]DecisionQuestion) (map[string]DecisionAnswer, *float64, error) {
+// Decide: Entscheidung über den Channel des Prompts (id = Prompt-Kennung); Kosten meldet der Anbieter
+// (nil = unbekannt). Die Antworten stehen kompakt im Protokoll (answerJSON).
+func (r *Router) Decide(ctx context.Context, id, state string, questions map[string]DecisionQuestion) (map[string]DecisionAnswer, *float64, error) {
+	channel, err := r.resolve(id)
+	if err != nil {
+		return nil, nil, err
+	}
 	var answers map[string]DecisionAnswer
 	var cost *float64
-	err := r.chain(ctx, AreaDecision, func(s *Step) error {
+	err = r.chain(ctx, channel, func(s *Step) error {
 		a, in, reported, err := s.Client.Decide(ctx, s.Model, state, questions)
 		if err != nil {
 			return err
 		}
 		answers, cost = a, s.costOf(reported, float64(in)*s.PriceIn/1e6)
-		r.record(ctx, s, Usage{Area: AreaDecision, TokensIn: &in, Cost: cost})
+		r.record(ctx, s, Usage{Channel: channel, Prompt: id, TokensIn: &in, Cost: cost, Answer: answerJSON(a)})
 		return nil
 	})
 	return answers, cost, err
 }
+
+// answerJSON: die Antworten kompakt fürs Protokoll – je Frage nur Wahl und Sicherheit (keine Kriterientexte,
+// keine Inhalte der Notiz; system.db liegt unverschlüsselt).
+func answerJSON(answers map[string]DecisionAnswer) string {
+	out := map[string]map[string]any{}
+	for q, a := range answers {
+		switch a.Type {
+		case "refusal":
+			out[q] = map[string]any{"abgelehnt": true}
+		case "noul":
+			out[q] = map[string]any{"ja": round3(a.Noul)}
+		default:
+			out[q] = map[string]any{"wahl": a.Choice, "sicher": round3(a.Confidence)}
+		}
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func round3(v float64) float64 { return math.Round(v*1000) / 1000 }

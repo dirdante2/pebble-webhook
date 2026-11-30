@@ -61,6 +61,21 @@ const (
 // Telemetry: anonyme Nutzungsstatistik an den Entwickler (für die ganze Installation, nur Admins schalten; Vorgabe an).
 const Telemetry = "TELEMETRY"
 
+// TelemetryAI: mit der Statistik auch die KI-Nutzung senden (je Anbieter-Art, Modell und Channel nur Anfragen und
+// Tokens des Vormonats; keine Kosten, keine Inhalte). Wirkt nur bei eingeschalteter Statistik; Vorgabe an.
+const TelemetryAI = "TELEMETRY_AI"
+
+// Zusatzfunktionen, die der Admin für die ganze Installation ein- oder ausschaltet. Aus = weg für alle Nutzer:
+// Menü, Seiten, Schnittstellen, Worker, KI-Arten und MCP-Werkzeuge. Vorgabe an (Bestand); eine neue Installation
+// setzt sie im Einrichtungsassistenten (dort aus, solange nicht angehakt).
+const (
+	FeatureShipments = "SHIPMENTS_ENABLED"
+	FeatureActions   = "ACTIONS_ENABLED"
+)
+
+// Features: alle Funktionsschalter in der Reihenfolge der Oberfläche.
+var Features = []string{FeatureShipments, FeatureActions}
+
 // NotifyChannels: alle Kanäle in der Reihenfolge der Oberfläche.
 var NotifyChannels = []string{NotifyQuestions, NotifyErrors, NotifySaved, NotifyAppointments, NotifyShipments, NotifyRing, NotifyUpdates, NotifyModels, NotifyAgent}
 
@@ -86,7 +101,9 @@ var Fields = []Field{
 	{Key: "HOOK_MITSCHNITT", Group: "Pebble-App", Label: "Zustellungen mitschneiden", Help: "Nur zur Fehlersuche: jede Zustellung der Pebble-App liegt roh und unverschlüsselt in einem eigenen Ordner unter DATA_DIR/mitschnitt/<nutzer>/ (die letzten 200), mit allen Headern, Feldern und dem Audio. Ausschalten löscht die Mitschnitte bei der nächsten Zustellung.", Kind: "choice", Default: "inaktiv", Choices: []string{"aktiv", "inaktiv"}},
 
 	{Key: "KI_ZUGAENGE", Group: "KI-Zugänge", Label: "KI-Zugänge", Kind: "json", Hidden: true},
-	{Key: "KI_BEREICHE", Group: "KI-Zugänge", Label: "KI-Bereiche", Kind: "json", Hidden: true},
+	{Key: "KI_BEREICHE", Group: "KI-Zugänge", Label: "KI-Bereiche (bis 4.10)", Kind: "json", Hidden: true},
+	{Key: "KI_CHANNELS", Group: "KI-Zugänge", Label: "KI-Channels", Kind: "json", Hidden: true},
+	{Key: "KI_PROMPT_CHANNELS", Group: "KI-Zugänge", Label: "KI-Prompt-Zuordnung", Kind: "json", Hidden: true},
 	{Key: "OPENROUTER_API_KEY", Group: "KI-Zugänge", Label: "OpenRouter: API-Schlüssel", Help: "Schlüssel von OpenRouter; aus der Umgebung (Docker) steht OpenRouter im Assistenten gleich als Anbieter bereit.", Kind: "secret", Hidden: true, Setup: true},
 	{Key: "OPENAI_ENABLED", Group: "KI-Zugänge", Label: "OpenAI", Help: "Zugang zu OpenAI nutzen.", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}, Hidden: true},
 	{Key: "OPENAI_API_KEY", Group: "KI-Zugänge", Label: "OpenAI: API-Schlüssel", Help: "Nur nötig, wenn ein Bereich OpenAI nutzt. Einziger Anbieter mit erzeugten Bildern.", Kind: "secret", Hidden: true, Setup: true},
@@ -181,7 +198,11 @@ var Fields = []Field{
 	{Key: NotifyModels, Group: "Benachrichtigungen", Label: "KI-Modelle", Help: "Push, wenn die Wochenprüfung ein besser zur Vorlage passendes Modell findet (nur für Admins).", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
 	{Key: NotifyAgent, Group: "Benachrichtigungen", Label: "Agent", Help: "Push, wenn der Agent eine Freigabe braucht oder eine Aktion beendet.", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
 
+	{Key: FeatureShipments, Group: "Funktionen", Label: "Sendungen und E-Mail-Eingang", Help: "Postfach lesen, Bestellungen und Pakete verfolgen, Webhook-Art Sendungen. Aus: für alle Nutzer ausgeblendet, das Postfach wird nicht mehr gelesen; Daten bleiben erhalten.", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
+	{Key: FeatureActions, Group: "Funktionen", Label: "Aktionen (Agent)", Help: "Diktierte Aufträge an einen Agenten auf eigenem Server. Aus: für alle Nutzer ausgeblendet, keine neuen Aktionen, gekoppelte Agenten werden abgewiesen; Daten bleiben erhalten.", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
+
 	{Key: Telemetry, Group: "Statistik", Label: "Anonyme Statistik senden", Help: "Es werden nur anonyme Daten zur Gesamtnutzungszeit der Ringe gesendet. Dafür siehst du die Statistik aller Installationen, und die OpenRouter-KI-Modelle bekommen Metadaten wie Bewertungen.", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
+	{Key: TelemetryAI, Group: "Statistik", Label: "KI-Tokens und Modelle senden", Help: "Mit jedem Statistik-Bericht je Modell und Channel die Anfragen und Tokens des letzten Tages, der letzten 7 und 30 Tage; keine Kosten, keine Anbieter, keine Inhalte.", Kind: "choice", Default: "aktiv", Choices: []string{"aktiv", "inaktiv"}},
 
 	{Key: "VAPID_SUBJECT", Group: "Zugang und Updates", Label: "Kontakt für Web-Push", Help: "mailto:… oder https-Adresse; leer = öffentliche Adresse.", Kind: "text"},
 	{Key: "UPDATE_CHANNEL", Group: "Zugang und Updates", Label: "Update-Kanal", Help: "stable = Langzeit-Versionen; beta = neue, noch nicht ausgereifte Funktionen; nightly = jede Änderung, auch ungetestet.", Kind: "choice", Default: "stable", Choices: []string{"stable", "beta", "nightly"}},

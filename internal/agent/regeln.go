@@ -22,6 +22,44 @@ var safeMCPPrefixes = []string{
 	"mcp__obsidian__vault_get_document_map", "mcp__obsidian__tag_list",
 	"mcp__pebble__notiz_lesen", "mcp__pebble__notizen_suchen", "mcp__pebble__listen_uebersicht",
 	"mcp__pebble__listen_struktur", "mcp__pebble__punkt_lesen", "mcp__pebble__termine", "mcp__pebble__sendungen",
+	"mcp__shelly__struktur", "mcp__shelly__geraete_liste", "mcp__shelly__geraet_status", // struktur + struktur_aktualisieren
+}
+
+// readOnlyMCPName: MCP-Werkzeug, dessen Name nur aus lesenden Wörtern besteht (get_status, list_devices,
+// geraete_liste, notiz_lesen …). Ein einziges unbekanntes oder ändernd klingendes Wort → nicht lesend.
+func readOnlyMCPName(tool string) bool {
+	parts := strings.SplitN(tool, "__", 3)
+	if len(parts) != 3 || parts[2] == "" {
+		return false
+	}
+	words := strings.FieldsFunc(strings.ToLower(parts[2]), func(r rune) bool { return r == '_' || r == '-' || r == '.' })
+	read := false
+	for _, w := range words {
+		switch {
+		case readVerbs[w]:
+			read = true
+		case readNouns[w]:
+		default:
+			return false
+		}
+	}
+	return read
+}
+
+// readVerbs: Wörter, die ein Lesen ausdrücken (mindestens eins muss vorkommen).
+var readVerbs = map[string]bool{
+	"get": true, "list": true, "read": true, "search": true, "find": true, "query": true, "show": true, "describe": true,
+	"status": true, "info": true, "lesen": true, "suchen": true, "liste": true, "uebersicht": true, "struktur": true,
+	"stand": true, "anzeigen": true, "zeigen": true, "pruefen": true, "check": true, "count": true, "stats": true,
+}
+
+// readNouns: neutrale Wörter, die neben einem Lese-Wort stehen dürfen (Gegenstand, Bereich).
+var readNouns = map[string]bool{
+	"geraet": true, "geraete": true, "device": true, "devices": true, "notiz": true, "notizen": true, "punkt": true,
+	"punkte": true, "listen": true, "termine": true, "sendungen": true, "node": true, "nodes": true, "vm": true,
+	"vms": true, "container": true, "containers": true, "storage": true, "file": true, "files": true, "log": true,
+	"logs": true, "all": true, "by": true, "id": true, "name": true, "index": true, "config": true, "details": true,
+	"tags": true, "events": true, "items": true, "users": true, "user": true, "raum": true, "raeume": true, "memory": true,
 }
 
 // safeCommands: Befehle, die nur lesen (ohne Unterbefehl-Prüfung).
@@ -82,6 +120,9 @@ func Classify(tool string, input json.RawMessage, allowed ...string) Decision {
 			if strings.HasPrefix(tool, p) {
 				return Decision{Safe: true}
 			}
+		}
+		if readOnlyMCPName(tool) {
+			return Decision{Safe: true}
 		}
 		return Decision{Reason: fmt.Sprintf("%s %s", strings.TrimPrefix(tool, "mcp__"), compact(input))}
 	}

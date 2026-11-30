@@ -66,7 +66,7 @@ func (a *App) mailConfigured() bool {
 
 // mailSyncIfDue: Schritt der Worker-Schleife – liest das Postfach, wenn der Takt abgelaufen ist.
 func (a *App) mailSyncIfDue(ctx context.Context) {
-	if !a.mailConfigured() || a.Cfg.MailIntervalMins <= 0 {
+	if a.Cfg.ShipmentsOff || !a.mailConfigured() || a.Cfg.MailIntervalMins <= 0 {
 		return
 	}
 	if st := a.mailLastState(); st.At > 0 && time.Since(time.UnixMilli(st.At)) < time.Duration(a.Cfg.MailIntervalMins)*time.Minute {
@@ -387,8 +387,11 @@ func (a *App) handleMailFetch(w http.ResponseWriter, r *http.Request) {
 // mailView: Stand des Postfachs für die Seite Sendungen.
 func (a *App) mailView(st mailState) map[string]any {
 	n, _ := a.DB.MailCount()
+	adMu.Lock()
+	ads, _ := a.adLoad()
+	adMu.Unlock()
 	return map[string]any{"eingerichtet": a.mailConfigured(), "takt": a.Cfg.MailIntervalMins, "zeit": st.At, "neu": st.New,
-		"uebersprungen": st.Skipped, "fehler": st.Error, "mails": n}
+		"uebersprungen": st.Skipped, "fehler": st.Error, "mails": n, "werbung": len(ads)}
 }
 
 // handleMailCheck: POST /api/mail/pruefen – Empfang (IMAP: Anmeldung, Ordner) und Versand (SMTP: Anmeldung, nichts

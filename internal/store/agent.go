@@ -73,6 +73,14 @@ func addAgentTables(db *sql.DB, uid int64) error {
 			return err
 		}
 	}
+	// Verständliche Erklärung einer Freigabe (ab 5.0.0).
+	n = 0
+	db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('agent_events') WHERE name = 'explanation'`).Scan(&n)
+	if n == 0 {
+		if _, err := db.Exec(`ALTER TABLE agent_events ADD COLUMN explanation TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
 	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS agent_tasks_job ON agent_tasks(job_id)`)
 	return err
 }
@@ -97,9 +105,11 @@ type AgentEvent struct {
 	Kind       string // start | text | werkzeug | freigabe | ende | fehler | abbruch
 	Body       string
 	ApprovalID string // nur bei kind freigabe
-	Decision   string // '' = offen | erlaubt | abgelehnt
-	DecidedAt  int64
-	CreatedAt  int64
+	// Explanation: verständlicher Satz zur Freigabe (Kurztitel-Modell); leer = keine erzeugt
+	Explanation string
+	Decision    string // '' = offen | erlaubt | abgelehnt
+	DecidedAt   int64
+	CreatedAt   int64
 }
 
 const agentTaskCols = `id, job_id, text, state, result, error, cost, cancel_at, created_at, started_at, finished_at`
@@ -110,11 +120,11 @@ func scanAgentTask(sc interface{ Scan(...any) error }) (*AgentTask, error) {
 	return t, err
 }
 
-const agentEventCols = `id, task_id, kind, body, approval_id, decision, decided_at, created_at`
+const agentEventCols = `id, task_id, kind, body, approval_id, explanation, decision, decided_at, created_at`
 
 func scanAgentEvent(sc interface{ Scan(...any) error }) (*AgentEvent, error) {
 	e := &AgentEvent{}
-	err := sc.Scan(&e.ID, &e.TaskID, &e.Kind, &e.Body, &e.ApprovalID, &e.Decision, &e.DecidedAt, &e.CreatedAt)
+	err := sc.Scan(&e.ID, &e.TaskID, &e.Kind, &e.Body, &e.ApprovalID, &e.Explanation, &e.Decision, &e.DecidedAt, &e.CreatedAt)
 	return e, err
 }
 
@@ -223,8 +233,8 @@ func (s *Store) AddAgentEvent(e *AgentEvent) error {
 	if e.CreatedAt == 0 {
 		e.CreatedAt = Now()
 	}
-	res, err := s.DB.Exec(`INSERT INTO agent_events (task_id, kind, body, approval_id, created_at) VALUES (?, ?, ?, ?, ?)`,
-		e.TaskID, e.Kind, e.Body, e.ApprovalID, e.CreatedAt)
+	res, err := s.DB.Exec(`INSERT INTO agent_events (task_id, kind, body, approval_id, explanation, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		e.TaskID, e.Kind, e.Body, e.ApprovalID, e.Explanation, e.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -253,6 +263,12 @@ func (s *Store) AgentEvents(taskID string, after int64) ([]*AgentEvent, error) {
 // AgentApproval liefert die Freigabe-Anfrage zu einer Kennung.
 func (s *Store) AgentApproval(approvalID string) (*AgentEvent, error) {
 	return scanAgentEvent(s.DB.QueryRow(`SELECT `+agentEventCols+` FROM agent_events WHERE approval_id = ? AND kind = 'freigabe'`, approvalID))
+}
+
+// SetAgentExplanation trägt die verständliche Erklärung einer Freigabe nach.
+func (s *Store) SetAgentExplanation(approvalID, text string) error {
+	_, err := s.DB.Exec(`UPDATE agent_events SET explanation = ? WHERE approval_id = ? AND kind = 'freigabe'`, text, approvalID)
+	return err
 }
 
 // DecideAgentApproval entscheidet eine offene Freigabe genau einmal (false = schon entschieden oder unbekannt).

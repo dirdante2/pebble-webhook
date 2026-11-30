@@ -14,15 +14,20 @@ import (
 // Status einer Sendung, in der Reihenfolge des üblichen Verlaufs.
 const (
 	ShipOrdered   = "bestellt"
+	ShipLabel     = "etikett" // Versandetikett erstellt, Übergabe an den Paketdienst noch offen
 	ShipShipped   = "versendet"
+	ShipDelayed   = "verzoegert" // unterwegs, aber später als angekündigt
 	ShipOutForDel = "in_zustellung"
+	ShipAttempt   = "zustellversuch" // Zustellung gescheitert, neuer Versuch oder Benachrichtigung
 	ShipPickup    = "abholbereit"
 	ShipDelivered = "zugestellt"
-	ShipProblem   = "problem"
+	ShipReturn    = "ruecksendung" // zurück an den Absender bzw. Rücksendung unterwegs
+	ShipCancelled = "storniert"
+	ShipProblem   = "problem" // beschädigt, verloren, sonstiges
 )
 
 // ShipStates: alle bekannten Status.
-var ShipStates = []string{ShipOrdered, ShipShipped, ShipOutForDel, ShipPickup, ShipDelivered, ShipProblem}
+var ShipStates = []string{ShipOrdered, ShipLabel, ShipShipped, ShipDelayed, ShipOutForDel, ShipAttempt, ShipPickup, ShipDelivered, ShipReturn, ShipCancelled, ShipProblem}
 
 // ShipItem: ein Artikel einer Sendung.
 type ShipItem struct {
@@ -49,6 +54,8 @@ type Shipment struct {
 	UpdatedAt    int64
 	DeletedAt    int64  // Notiz gelöscht (bleibt als Merker, damit dieselbe Sendungsnummer nicht wiederkommt)
 	JobID        string // Notiz der Sendung: trägt Erledigt und Papierkorb (DoneAt/DeletedAt kommen von ihr)
+	Address      string // Lieferadresse als Postanschrift („Straße Nr., PLZ Ort“); "" = unbekannt
+	DropPlace    string // Ablageort bei der Zustellung („im Schuppen“, „beim Nachbarn Nr. 5“); "" = keiner
 }
 
 // Mail: eine übernommene Nachricht des Postfachs (Doppelerkennung über die Message-ID).
@@ -60,7 +67,7 @@ type Mail struct {
 	ReceivedAt int64
 	JobID      string
 	ShipmentID string // letzte Sendung, die diese Mail betraf
-	State      string // neu | ok | fehler
+	State      string // neu | ok | fehler | quarantaene | werbung (nicht übernommen)
 	Error      string
 	CreatedAt  int64
 }
@@ -107,6 +114,20 @@ CREATE INDEX IF NOT EXISTS mails_shipment ON mails(shipment_id);`, uid))
 	return err
 }
 
+// shipmentAddressStep: Stand 10 (4.11.0) – Lieferadresse und Ablageort je Sendung (shipments.address, drop_place).
+func shipmentAddressStep(tx *sql.Tx, _ int64) error {
+	for _, c := range []string{"address", "drop_place"} {
+		var n int
+		tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('shipments') WHERE name = '` + c + `'`).Scan(&n)
+		if n == 0 {
+			if _, err := tx.Exec(`ALTER TABLE shipments ADD COLUMN ` + c + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // shipmentItemsStep: Stand 5 (4.9.0) – Listenpunkte verweisen auf ihre Sendung (ein Punkt je Artikel).
 func shipmentItemsStep(tx *sql.Tx, _ int64) error {
 	var n int
@@ -143,12 +164,12 @@ func NormTracking(s string) string {
 }
 
 const shipCols = `id, merchant, order_no, carrier, tracking_no, items, status, status_text, status_at, expected_at, unclear,
-	status_source, done_at, created_at, updated_at, deleted_at, job_id`
+	status_source, done_at, created_at, updated_at, deleted_at, job_id, address, drop_place`
 
 // shipFrom: Sendungen mit Erledigt und Papierkorb ihrer Notiz (ohne Notiz – vor dem Nachtrag – die eigenen Spalten;
 // Notiz endgültig gelöscht = gelöscht).
 const shipFrom = `(SELECT s.id, s.merchant, s.order_no, s.carrier, s.tracking_no, s.items, s.status, s.status_text, s.status_at,
-	s.expected_at, s.unclear, s.status_source, s.created_at, s.updated_at, s.job_id,
+	s.expected_at, s.unclear, s.status_source, s.created_at, s.updated_at, s.job_id, s.address, s.drop_place,
 	CASE WHEN s.job_id = '' THEN s.done_at ELSE COALESCE(j.erledigt_at, 0) END AS done_at,
 	CASE WHEN s.job_id = '' THEN s.deleted_at ELSE COALESCE(j.deleted_at, 1) END AS deleted_at
 	FROM shipments s LEFT JOIN jobs j ON j.id = s.job_id) x`
@@ -157,7 +178,7 @@ func scanShipment(sc interface{ Scan(...any) error }) (*Shipment, error) {
 	var s Shipment
 	var items string
 	if err := sc.Scan(&s.ID, &s.Merchant, &s.OrderNo, &s.Carrier, &s.TrackingNo, &items, &s.Status, &s.StatusText, &s.StatusAt,
-		&s.ExpectedAt, &s.Unclear, &s.StatusSource, &s.DoneAt, &s.CreatedAt, &s.UpdatedAt, &s.DeletedAt, &s.JobID); err != nil {
+		&s.ExpectedAt, &s.Unclear, &s.StatusSource, &s.DoneAt, &s.CreatedAt, &s.UpdatedAt, &s.DeletedAt, &s.JobID, &s.Address, &s.DropPlace); err != nil {
 		return nil, err
 	}
 	if json.Unmarshal([]byte(items), &s.Items) != nil || s.Items == nil {
@@ -245,13 +266,14 @@ func (s *Store) SaveShipment(sh *Shipment) error {
 	sh.UpdatedAt = now
 	items, _ := json.Marshal(sh.Items)
 	_, err := s.DB.Exec(`INSERT INTO shipments (id, merchant, order_no, carrier, tracking_no, items, status, status_text, status_at,
-		expected_at, unclear, status_source, created_at, updated_at, job_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		expected_at, unclear, status_source, created_at, updated_at, job_id, address, drop_place) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET merchant=excluded.merchant, order_no=excluded.order_no, carrier=excluded.carrier,
 		tracking_no=excluded.tracking_no, items=excluded.items, status=excluded.status, status_text=excluded.status_text,
 		status_at=excluded.status_at, expected_at=excluded.expected_at, unclear=excluded.unclear,
-		status_source=excluded.status_source, updated_at=excluded.updated_at, job_id=excluded.job_id`,
+		status_source=excluded.status_source, updated_at=excluded.updated_at, job_id=excluded.job_id,
+		address=excluded.address, drop_place=excluded.drop_place`,
 		sh.ID, sh.Merchant, sh.OrderNo, sh.Carrier, sh.TrackingNo, string(items), sh.Status, sh.StatusText, sh.StatusAt,
-		sh.ExpectedAt, sh.Unclear, sh.StatusSource, sh.CreatedAt, sh.UpdatedAt, sh.JobID)
+		sh.ExpectedAt, sh.Unclear, sh.StatusSource, sh.CreatedAt, sh.UpdatedAt, sh.JobID, sh.Address, sh.DropPlace)
 	if err == nil {
 		err = syncArt(s.DB, sh.JobID)
 	}
@@ -345,8 +367,23 @@ func (s *Store) SetMailResult(jobID, shipmentID, state, errText string) error {
 
 // MailCount zählt die übernommenen Mails (Anzeige des Postfachs).
 func (s *Store) MailCount() (n int, err error) {
-	err = s.DB.QueryRow(`SELECT COUNT(*) FROM mails`).Scan(&n)
+	err = s.DB.QueryRow(`SELECT COUNT(*) FROM mails WHERE state != 'werbung'`).Scan(&n)
 	return n, err
+}
+
+// MailByID: Mail zur (gehashten) Message-ID; nil = unbekannt.
+func (s *Store) MailByID(id string) (*Mail, error) {
+	ms, err := s.queryMails(`WHERE message_id = ? LIMIT 1`, id)
+	if err != nil || len(ms) == 0 {
+		return nil, err
+	}
+	return ms[0], nil
+}
+
+// SetMailJob hängt eine Mail an eine (neue) Notiz und setzt ihren Stand (Werbung doch übernommen).
+func (s *Store) SetMailJob(id, jobID, state string) error {
+	_, err := s.DB.Exec(`UPDATE mails SET job_id = ?, state = ?, error = '' WHERE message_id = ?`, jobID, state, id)
+	return err
 }
 
 func (s *Store) queryMails(q string, args ...any) ([]*Mail, error) {

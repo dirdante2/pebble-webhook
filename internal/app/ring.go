@@ -108,7 +108,7 @@ func (a *App) audioSeconds(path string) float64 {
 
 // costSeconds: Länge aus den Transkriptionskosten zurückgerechnet (-1 = nicht möglich).
 func (a *App) costSeconds(j *store.Job) float64 {
-	step := a.AI.First(openai.AreaTranscribe) // Näherung: Preis des ersten Cloud-Eintrags
+	step := a.AI.First(openai.ChannelTranscribe) // Näherung: Preis des ersten Cloud-Eintrags
 	if j.CostTranscribe == nil || *j.CostTranscribe <= 0 || step == nil || step.PriceMinute <= 0 {
 		return -1
 	}
@@ -611,7 +611,7 @@ func (a *App) ringView(g *store.Ring) (map[string]any, error) {
 		"start": g.StartedAt, "ende": g.EndedAt, "inaktiv_grund": g.InactiveReason,
 		"kapazitaet_sekunden": g.CapacitySeconds, "sekunden": t.Seconds, "prozent": t.Seconds / float64(g.CapacitySeconds) * 100,
 		"vorher_sekunden": g.OffsetSeconds,
-		"anzahl": t.Count, "fehlaufnahmen": t.Empty, "geloescht": t.Deleted,
+		"anzahl":          t.Count, "fehlaufnahmen": t.Empty, "geloescht": t.Deleted,
 		"diktat":  map[string]any{"sekunden": t.SecondsByMode["diktat"], "anzahl": t.CountByMode["diktat"]},
 		"planung": map[string]any{"sekunden": t.SecondsByMode["planung"], "anzahl": t.CountByMode["planung"]},
 		"halten":  t.ByTrigger["single-click-hold"], "klick_halten": t.ByTrigger["double-click-hold"], "anteile": t.Parts, "anteile_anzahl": t.PartCounts,

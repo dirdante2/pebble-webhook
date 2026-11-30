@@ -9,15 +9,9 @@ import (
 	"pebble-webhook/internal/i18n"
 )
 
-// Bereiche der KI (wie config.Area*).
-const (
-	AreaTranscribe = "transkription"
-	AreaTitle      = "kurztitel"
-	AreaDictation  = "auswertung"
-	AreaResearch   = "recherche"
-	AreaImage      = "bilder"
-	AreaMail       = "mail"
-)
+// ChannelTranscribe: der Channel der Transkription (wie config.ChannelTranscribe); zugleich ihre Prompt-Kennung.
+// Alle übrigen Channels erreicht der Router über die Prompt-Zuordnung (Prompts), nie über feste Namen.
+const ChannelTranscribe = "transkription"
 
 // Step: ein Eintrag der Reihenfolge eines Bereichs – Zugang, Modell, Preise (USD; Tokens je 1 Mio.) und Monatslimit.
 type Step struct {
@@ -25,6 +19,7 @@ type Step struct {
 	Client      *Client
 	Model       string
 	PriceIn     float64
+	PriceCached float64 // Eingabe aus dem Cache; 0 = wie PriceIn
 	PriceOut    float64
 	PriceSearch float64
 	PriceMinute float64
@@ -33,6 +28,16 @@ type Step struct {
 	Effort      string  // Nachdenken je Eintrag (überschreibt die Vorgabe der Anfrage); "" = Vorgabe
 	// NoPrices: Cloud-Anbieter ohne eingetragene Preise – Kosten nur, wenn der Anbieter sie meldet, sonst unbekannt.
 	NoPrices bool
+}
+
+// tokenCost: Kosten nach Tokens (USD); Eingabe aus dem Cache zum Cache-Preis, wenn einer bekannt ist.
+func (s *Step) tokenCost(in, cached, out int) float64 {
+	pc := s.PriceCached
+	if pc <= 0 {
+		pc = s.PriceIn
+	}
+	cached = min(cached, in)
+	return (float64(in-cached)*s.PriceIn + float64(cached)*pc + float64(out)*s.PriceOut) / 1e6
 }
 
 // costOf: Kosten einer Anfrage – vom Anbieter gemeldet, sonst nach den Preisen des Eintrags; nil = unbekannt.
@@ -51,9 +56,9 @@ func (s *Step) costOf(reported *float64, byPrice float64) *float64 {
 // galten (spätere Preisänderungen ändern alte Zeilen nicht). nil = für diese Art Anfrage nicht bekannt.
 type Usage struct {
 	UserID    int64
-	Area      string // Bereich (AreaTranscribe, AreaDictation …)
-	Purpose   string // wofür: Schema der Anfrage (z. B. „lernlauf“) oder vom Aufrufer gesetzt; leer = der Bereich selbst
-	EntryID   string // Eintrag der Reihenfolge des Bereichs
+	Channel   string // Channel, über den die Anfrage lief (aufwand-mittel, entscheidung …)
+	Prompt    string // Prompt-Kennung der Registry (notiz_auswertung, lernlauf …)
+	EntryID   string // Eintrag der Reihenfolge des Channels
 	Provider  string
 	Model     string
 	TokensIn  *int
@@ -62,6 +67,7 @@ type Usage struct {
 	Seconds   *float64 // Länge der Aufnahme (Transkription)
 	Images    int
 	Cost      *float64 // USD
+	Answer    string   // Entscheidungsanfragen: kompaktes JSON der Antworten (Schlüssel + Sicherheit)
 	Ref       string   // Auftrag (Notiz, Planungsrunde), zu dem die Anfrage gehört; leer = keiner
 }
 
@@ -71,11 +77,10 @@ type Ledger interface {
 	Record(u Usage)
 }
 
-// Tag: was der Aufrufer über eine Anfrage weiß (Nutzer, Auftrag, Zweck) – reist im Context mit bis ins Protokoll.
+// Tag: was der Aufrufer über eine Anfrage weiß (Nutzer, Auftrag) – reist im Context mit bis ins Protokoll.
 type Tag struct {
-	UserID  int64
-	Ref     string
-	Purpose string
+	UserID int64
+	Ref    string
 }
 
 type tagKey struct{}
@@ -88,9 +93,6 @@ func WithTag(ctx context.Context, t Tag) context.Context {
 	}
 	if t.Ref == "" {
 		t.Ref = old.Ref
-	}
-	if t.Purpose == "" {
-		t.Purpose = old.Purpose
 	}
 	return context.WithValue(ctx, tagKey{}, t)
 }
@@ -112,25 +114,37 @@ type ChainError struct {
 func (e *ChainError) Error() string { return strings.Join(e.Reasons, "; ") }
 func (e *ChainError) Unwrap() error { return e.Last }
 
-// Router verteilt die Aufrufe auf die Einträge der Bereiche: der erste nutzbare erledigt es; scheitert er oder ist
-// sein Monatslimit erreicht, übernimmt der nächste.
+// Router verteilt die Aufrufe auf die Einträge der Channels: jeder Prompt löst über Prompts zu seinem Channel auf,
+// dort erledigt es der erste nutzbare Eintrag; scheitert er oder ist sein Monatslimit erreicht, übernimmt der nächste.
 type Router struct {
-	Areas  map[string][]*Step
-	Ledger Ledger
-	mu     sync.RWMutex // Areas wird beim Speichern unter KI im laufenden Dienst ersetzt
+	Channels map[string][]*Step
+	Prompts  map[string]string // Prompt-Kennung → Channel (aus der Registry plus Abweichungen)
+	Ledger   Ledger
+	mu       sync.RWMutex // Channels und Prompts werden beim Speichern unter KI im laufenden Dienst ersetzt
 }
 
-// Replace übernimmt die Einträge eines neu gebauten Routers; laufende Aufrufe beenden mit den alten.
+// Replace übernimmt Einträge und Prompt-Zuordnung eines neu gebauten Routers; laufende Aufrufe beenden mit den alten.
 func (r *Router) Replace(n *Router) {
 	r.mu.Lock()
-	r.Areas = n.Areas
+	r.Channels, r.Prompts = n.Channels, n.Prompts
 	r.mu.Unlock()
 }
 
-func (r *Router) steps(area string) []*Step {
+func (r *Router) steps(channel string) []*Step {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.Areas[area]
+	return r.Channels[channel]
+}
+
+// resolve: der Channel eines Prompts. Eine unbekannte Kennung ist ein Programmierfehler – Fehler statt stillem
+// Ausweich-Channel, sonst buchte die Statistik unsichtbar falsch.
+func (r *Router) resolve(prompt string) (string, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if c, ok := r.Prompts[prompt]; ok {
+		return c, nil
+	}
+	return "", i18n.Errorf("Unbekannter KI-Prompt „%s“", prompt)
 }
 
 // open: Eintrag hat sein Monatslimit noch nicht erreicht.
@@ -145,15 +159,12 @@ func (r *Router) record(ctx context.Context, s *Step, u Usage) {
 	}
 	t := TagOf(ctx)
 	u.UserID, u.Ref, u.EntryID, u.Provider, u.Model = t.UserID, t.Ref, s.ID, s.Name, s.Model
-	if t.Purpose != "" {
-		u.Purpose = t.Purpose
-	}
 	r.Ledger.Record(u)
 }
 
-// First: der erste Eintrag eines Bereichs unter seinem Limit (für Vorab-Rechnungen wie das Suchbudget); nil = keiner.
-func (r *Router) First(area string) *Step {
-	for _, s := range r.steps(area) {
+// First: der erste Eintrag eines Channels unter seinem Limit (für Vorab-Rechnungen wie das Suchbudget); nil = keiner.
+func (r *Router) First(channel string) *Step {
+	for _, s := range r.steps(channel) {
 		if r.open(s) {
 			return s
 		}
@@ -161,11 +172,20 @@ func (r *Router) First(area string) *Step {
 	return nil
 }
 
-// chain ruft call für die Einträge des Bereichs der Reihe nach auf, bis einer gelingt.
-func (r *Router) chain(ctx context.Context, area string, call func(*Step) error) error {
-	steps := r.steps(area)
+// FirstFor: wie First, aber für den aufgelösten Channel eines Prompts; nil = unbekannter Prompt oder kein Eintrag.
+func (r *Router) FirstFor(prompt string) *Step {
+	c, err := r.resolve(prompt)
+	if err != nil {
+		return nil
+	}
+	return r.First(c)
+}
+
+// chain ruft call für die Einträge des Channels der Reihe nach auf, bis einer gelingt.
+func (r *Router) chain(ctx context.Context, channel string, call func(*Step) error) error {
+	steps := r.steps(channel)
 	if len(steps) == 0 {
-		return i18n.Errorf("Kein KI-Anbieter für den Bereich „%s“", area)
+		return i18n.Errorf("Kein KI-Anbieter für den Channel „%s“", channel)
 	}
 	fail := &ChainError{}
 	for _, s := range steps {
@@ -189,8 +209,12 @@ func (r *Router) chain(ctx context.Context, area string, call func(*Step) error)
 }
 
 func (r *Router) Respond(ctx context.Context, req Request) (*Result, error) {
+	channel, err := r.resolve(req.Prompt)
+	if err != nil {
+		return nil, err
+	}
 	var res *Result
-	err := r.chain(ctx, req.Area, func(s *Step) error {
+	err = r.chain(ctx, channel, func(s *Step) error {
 		q := req
 		q.Model = s.Model
 		if s.Effort != "" {
@@ -200,9 +224,9 @@ func (r *Router) Respond(ctx context.Context, req Request) (*Result, error) {
 		if err != nil {
 			return err
 		}
-		cost := s.costOf(out.ReportedCost, (float64(out.InputTokens)*s.PriceIn+float64(out.OutputTokens)*s.PriceOut)/1e6+float64(out.Searches)*s.PriceSearch)
+		cost := s.costOf(out.ReportedCost, s.tokenCost(out.InputTokens, out.CachedTokens, out.OutputTokens)+float64(out.Searches)*s.PriceSearch)
 		out.Cost, out.Provider, out.Model = cost, s.Name, s.Model
-		r.record(ctx, s, Usage{Area: req.Area, Purpose: req.SchemaName, TokensIn: &out.InputTokens, TokensOut: &out.OutputTokens, Searches: out.Searches, Cost: cost})
+		r.record(ctx, s, Usage{Channel: channel, Prompt: req.Prompt, TokensIn: &out.InputTokens, TokensOut: &out.OutputTokens, Searches: out.Searches, Cost: cost})
 		res = out
 		return nil
 	})
@@ -213,7 +237,7 @@ func (r *Router) Respond(ctx context.Context, req Request) (*Result, error) {
 // Kosten nach Minuten, nil bei unbekannter Länge.
 func (r *Router) TranscribeStep(ctx context.Context, id, name string, audio []byte, mime, language, prompt string) (string, float64, *float64, error) {
 	var s *Step
-	for _, x := range r.steps(AreaTranscribe) {
+	for _, x := range r.steps(ChannelTranscribe) {
 		if x.ID == id {
 			s = x
 		}
@@ -230,25 +254,34 @@ func (r *Router) TranscribeStep(ctx context.Context, id, name string, audio []by
 	}
 	if seconds < 0 {
 		// Länge unbekannt: Kosten nur, wenn der Anbieter sie meldet, sonst offen.
-		r.record(ctx, s, Usage{Area: AreaTranscribe, Cost: reported})
+		r.record(ctx, s, Usage{Channel: ChannelTranscribe, Prompt: ChannelTranscribe, Cost: reported})
 		return text, seconds, reported, nil
 	}
 	cost := s.costOf(reported, seconds/60*s.PriceMinute)
-	r.record(ctx, s, Usage{Area: AreaTranscribe, Seconds: &seconds, Cost: cost})
+	r.record(ctx, s, Usage{Channel: ChannelTranscribe, Prompt: ChannelTranscribe, Seconds: &seconds, Cost: cost})
 	return text, seconds, cost, nil
 }
 
-// Image erzeugt ein Bild über die Einträge des Bereichs Bilder; Kosten nil = unbekannt.
-func (r *Router) Image(ctx context.Context, prompt, size, quality string) ([]byte, *float64, error) {
+// Image erzeugt ein Bild über den Channel des Prompts (id = Prompt-Kennung); Kosten nil = unbekannt.
+func (r *Router) Image(ctx context.Context, id, prompt, size, quality string) ([]byte, *float64, error) {
+	channel, err := r.resolve(id)
+	if err != nil {
+		return nil, nil, err
+	}
 	var data []byte
 	var cost *float64
-	err := r.chain(ctx, AreaImage, func(s *Step) error {
-		d, reported, err := s.Client.Image(ctx, s.Model, prompt, size, quality)
+	err = r.chain(ctx, channel, func(s *Step) error {
+		d, use, err := s.Client.Image(ctx, s.Model, prompt, size, quality)
 		if err != nil {
 			return err
 		}
-		data, cost = d, s.costOf(reported, s.PriceImage)
-		r.record(ctx, s, Usage{Area: AreaImage, Images: 1, Cost: cost})
+		// Mit Tokens und Token-Preisen genau (Text-Eingabe + Bild-Ausgabe), sonst Schätzwert je Bild.
+		byPrice := s.PriceImage
+		if use.OutputTokens > 0 && s.PriceOut > 0 {
+			byPrice = s.tokenCost(use.InputTokens, use.CachedTokens, use.OutputTokens)
+		}
+		data, cost = d, s.costOf(use.ReportedCost, byPrice)
+		r.record(ctx, s, Usage{Channel: channel, Prompt: id, Images: 1, Cost: cost})
 		return nil
 	})
 	return data, cost, err

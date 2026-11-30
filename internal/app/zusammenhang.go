@@ -37,8 +37,8 @@ const contextUse = `Notizen kurz davor (in der Eingabe) sind nur Kontext: nutze 
 
 // noteContextHint: Notizen aus den NOTE_CONTEXT_MINUTES vor dieser (jüngste zuerst) als Text für die Eingabe.
 func (a *App) noteContextHint(j *store.Job) string {
-	// Importe über MCP sind keine gesprochenen Folgenotizen: ohne Notizen davor.
-	if a.Cfg.NoteContextMinutes <= 0 || j.Source == "mcp" {
+	// Importe über MCP oder Webhook sind keine gesprochenen Folgenotizen: ohne Notizen davor.
+	if a.Cfg.NoteContextMinutes <= 0 || j.Source == "mcp" || j.Source == "webhook" {
 		return ""
 	}
 	at := j.RecordedAt

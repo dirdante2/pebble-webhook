@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"pebble-webhook/internal/geheim"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,17 +27,18 @@ import (
 
 // Config: Einstellungen aus der Umgebung (systemd EnvironmentFile).
 type Config struct {
-	URL        string        // PEBBLE_AGENT_URL: Adresse des Pebble-Webhooks (https://…)
-	Token      string        // PEBBLE_AGENT_TOKEN: Agent-Token aus der Web-App (Agent → Zugang)
-	Dir        string        // PEBBLE_AGENT_DIR: Arbeitsordner für claude
-	Claude     string        // PEBBLE_AGENT_CLAUDE: Pfad zu claude (Vorgabe: claude)
-	MCP        string        // PEBBLE_AGENT_MCP: MCP-Konfiguration (JSON-Datei); leer = keine MCP-Server
-	Model      string        // PEBBLE_AGENT_MODELL: Modell für claude (leer = Vorgabe)
-	Context    string        // PEBBLE_AGENT_KONTEXT: Hinweise zur Umgebung für jeden Auftrag (wo der Agent läuft, Ziele …)
-	MaxBudget  string        // PEBBLE_AGENT_MAX_USD: Kostenlimit je Auftrag (leer = keins)
-	MaxRun     time.Duration // PEBBLE_AGENT_MAX_MINUTEN: Zeitlimit je Auftrag (Vorgabe 30)
-	HookPort   int           // PEBBLE_AGENT_HOOK_PORT: lokaler Port für den Freigabe-Hook (Vorgabe 8791)
-	ApproveFor time.Duration // PEBBLE_AGENT_FREIGABE_MINUTEN: Wartezeit auf eine Freigabe (Vorgabe 10)
+	URL         string        // PEBBLE_AGENT_URL: Adresse des Pebble-Webhooks (https://…)
+	Token       string        // PEBBLE_AGENT_TOKEN: Agent-Token aus der Web-App (Agent → Zugang)
+	Dir         string        // PEBBLE_AGENT_DIR: Arbeitsordner für claude
+	Claude      string        // PEBBLE_AGENT_CLAUDE: Pfad zu claude (Vorgabe: claude)
+	MCP         string        // PEBBLE_AGENT_MCP: MCP-Konfiguration (JSON-Datei); leer = keine MCP-Server
+	Model       string        // PEBBLE_AGENT_MODELL: Modell für claude (leer = Vorgabe)
+	Context     string        // PEBBLE_AGENT_KONTEXT: Hinweise zur Umgebung für jeden Auftrag (wo der Agent läuft, Ziele …)
+	MaxBudget   string        // PEBBLE_AGENT_MAX_USD: Kostenlimit je Auftrag (leer = keins)
+	MaxRun      time.Duration // PEBBLE_AGENT_MAX_MINUTEN: Zeitlimit je Auftrag (Vorgabe 30)
+	HookPort    int           // PEBBLE_AGENT_HOOK_PORT: lokaler Port für den Freigabe-Hook (Vorgabe 8791)
+	ApproveFor  time.Duration // PEBBLE_AGENT_FREIGABE_MINUTEN: Wartezeit auf eine Freigabe (Vorgabe 10)
+	FullSession bool          // PEBBLE_AGENT_SITZUNG=voll: normale Claude-Einstellungen (MCP-Server, CLAUDE.md, Hooks, Skills) wie eine eigene Sitzung
 }
 
 func ConfigFromEnv() (Config, error) {
@@ -51,6 +53,13 @@ func ConfigFromEnv() (Config, error) {
 	}
 	if c.Dir == "" {
 		return c, errors.New("PEBBLE_AGENT_DIR fehlt")
+	}
+	switch s := strings.TrimSpace(os.Getenv("PEBBLE_AGENT_SITZUNG")); s {
+	case "", "eigen":
+	case "voll":
+		c.FullSession = true
+	default:
+		return c, fmt.Errorf("PEBBLE_AGENT_SITZUNG: %q unbekannt (eigen oder voll)", s)
 	}
 	if c.Claude == "" {
 		c.Claude = "claude"
@@ -88,16 +97,17 @@ type Agent struct {
 	http    *http.Client
 	hookKey string
 
-	mu        sync.Mutex
-	queue     []task
-	known     map[string]bool        // in dieser Laufzeit angenommene Aufträge
-	running   string                 // Id des laufenden Auftrags
-	current   task                   // laufender Auftrag (Einstellungen für den Hook)
-	cancel    context.CancelFunc     // bricht den laufenden Auftrag ab
-	canceled  bool                   // Abbruch durch den Nutzer (nicht Zeitlimit)
-	waiters   map[string]chan string // Freigabe-Id → Entscheidung
-	readCache map[string]bool        // Prüfung „nur lesend“ je Aufruf
-	wake      chan struct{}
+	mu         sync.Mutex
+	queue      []task
+	known      map[string]bool        // in dieser Laufzeit angenommene Aufträge
+	running    string                 // Id des laufenden Auftrags
+	current    task                   // laufender Auftrag (Einstellungen für den Hook)
+	cancel     context.CancelFunc     // bricht den laufenden Auftrag ab
+	canceled   bool                   // Abbruch durch den Nutzer (nicht Zeitlimit)
+	waiters    map[string]chan string // Freigabe-Id → Entscheidung
+	readCache  map[string]bool        // Prüfung „nur lesend“ je Aufruf
+	matchCache map[string]bool        // Prüfung „passt zum Auftrag“ je Auftrag und Aufruf
+	wake       chan struct{}
 }
 
 type task struct {
@@ -105,6 +115,7 @@ type task struct {
 	Text     string        `json:"text"`
 	State    string        `json:"stand"`
 	Settings *taskSettings `json:"einstellungen"`
+	Lang     string        `json:"sprache"` // Sprache des Nutzers (de | en); leer = de
 }
 
 // taskSettings: Einstellungen aus der Web-App, mit jedem Auftrag geliefert (überlagern die Umgebung).
@@ -295,7 +306,8 @@ func (a *Agent) worker(ctx context.Context) {
 
 // post meldet ein Ereignis an den Server (mit wenigen Wiederholungen bei Netzfehlern).
 func (a *Agent) post(id, kind, text string, cost float64, approval string) (cancel bool) {
-	body, _ := json.Marshal(map[string]any{"art": kind, "text": text, "kosten": cost, "freigabe": approval})
+	// Zugangsdaten verlassen den Server des Agenten nicht (Notiz, Push, Modell).
+	body, _ := json.Marshal(map[string]any{"art": kind, "text": geheim.Mask(text), "kosten": cost, "freigabe": approval})
 	for try := 0; try < 4; try++ {
 		req, _ := http.NewRequest("POST", a.cfg.URL+"/api/agent/geraet/auftraege/"+id, bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+a.cfg.Token)

@@ -4,6 +4,29 @@ Summarised notes for **beta** and **stable** releases. Each section lists only w
 
 A tag `vX.Y.Z-stable` (stable; before 1.33.5 `vX.Y.Z`) or `vX.Y.Z-beta` (beta) needs a section `## [X.Y.Z]` or `## [X.Y.Z-beta]` here; the release workflow uses it as the release notes.
 
+## [4.11.0] - 2026-11-30
+
+### Optional features
+- Shipments with mail inbox and actions with agent can be turned on or off for the whole installation (Status → Configuration → Features).
+- Setup wizard: new step "Features"; new installations start with optional features off.
+
+### AI channels and costs
+- AI channels replace the fixed areas (transcription, low/medium/high effort, web research, decision, images); every prompt has a channel, remappable under Status → AI → Prompts.
+- Request log with channel, prompt and model; cost page per channel, prompt and model with daily totals.
+- OpenAI prices from the official price list; cached input tokens billed at cache price.
+- Statistics: optional AI tokens and models per channel; statistics page compares models of all installations.
+- Migration from 4.10: old areas become channels automatically.
+
+### Webhooks and shipments
+- Any number of incoming webhooks per user (kinds shipments, note, Pebble app); Pebble app uses `/api/v1/webhooks`, the old address keeps working.
+- Shipments from webhooks with parcel ids, links and delivery photo; mail, MCP and webhooks never create the same shipment twice.
+- More shipment states (label created, delayed, delivery attempt, returning, cancelled); tags from the mail analysis.
+- Advertising and newsletters are not imported; discarded ones listed for 7 days and importable.
+
+### Changed
+- Technical details of notes as tables, with all AI requests of the note including background calls.
+- Ring usage chart opens per day.
+
 ## [4.10.0] - 2026-11-29
 
 ### Actions (agent on your own server)

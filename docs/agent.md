@@ -33,8 +33,9 @@ On the server, `~/.config/pebble-agent/env` holds the address and token, plus op
 | `PEBBLE_AGENT_KONTEXT` | extra environment notes (added to the ones from the web app) |
 | `PEBBLE_AGENT_MODELL` | model for claude |
 | `PEBBLE_AGENT_HOOK_PORT` | local port of the approval hook (default 8791) |
+| `PEBBLE_AGENT_SITZUNG` | `eigen` (default) or `voll`: like a normal `claude` session of the account – all its MCP servers, CLAUDE.md, hooks and skills |
 
-The agent runs claude with its own settings only (`--setting-sources local`): hooks and permissions of your normal Claude Code sessions do not apply.
+By default the agent runs claude with its own settings only (`--setting-sources local`): hooks and permissions of your normal Claude Code sessions do not apply. With `voll` they do; approvals in the note still apply. Every action shows its session id in the log – continue it on the server with `claude --resume <id>` from `PEBBLE_AGENT_DIR` (set it to the folder you usually work in).
 
 Logs: `journalctl -u pebble-agent -f`. Remove: **User → Agent → Remove agent**, then `sudo systemctl disable --now pebble-agent`.
 

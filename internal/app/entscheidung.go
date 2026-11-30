@@ -31,7 +31,7 @@ var (
 		{"notiz", "Notiz", "Alles ohne festen Zeitpunkt: Gedanke, Information, Wunsch, etwas zum Merken, Sammeln oder Erledigen."},
 	}
 	// decisionAction: zusätzliche Antwort auf „typ“ für Admins mit eingerichtetem Agenten.
-	decisionAction = decisionOption{"aktion", "Aktion", "Ein Befehl an den Server-Agenten, jetzt etwas auf Servern, Containern, VMs oder Diensten zu tun oder zu prüfen: neu starten, Updates einspielen, Status, Speicherplatz oder Logs prüfen, Dienst reparieren. Keine Gedanken oder Aufgaben für später."}
+	decisionAction   = decisionOption{"aktion", "Aktion", "Ein Befehl an den Server-Agenten, jetzt etwas auf Servern, Containern, VMs oder Diensten zu tun oder zu prüfen: neu starten, Updates einspielen, Status, Speicherplatz oder Logs prüfen, Dienst reparieren. Keine Gedanken oder Aufgaben für später."}
 	decisionContents = []decisionOption{
 		{"film", "Film", "Ein Kinofilm oder Spielfilm."},
 		{"serie", "Serie", "Eine Fernseh- oder Streamingserie."},
@@ -54,14 +54,14 @@ const maxDecisionOptions = 255
 
 // noteDecision: Ergebnis an der Notiz (für die Auswertung und zum Nachsehen).
 type noteDecision struct {
-	Typ           string   `json:"typ,omitempty"`
-	TypSicher     float64  `json:"typ_sicher,omitempty"`
-	Inhalt        string   `json:"inhalt,omitempty"`
-	InhaltSicher  float64  `json:"inhalt_sicher,omitempty"`
-	ListePasst    *float64 `json:"liste_passt,omitempty"` // Wahrscheinlichkeit, dass eine vorhandene Liste passt
-	Liste         string   `json:"liste,omitempty"`       // gewählte Liste („L12 Filme“)
-	ListeSicher   float64  `json:"liste_sicher,omitempty"`
-	MindestSicher float64  `json:"mindest_sicher"`
+	Typ           string      `json:"typ,omitempty"`
+	TypSicher     float64     `json:"typ_sicher,omitempty"`
+	Inhalt        string      `json:"inhalt,omitempty"`
+	InhaltSicher  float64     `json:"inhalt_sicher,omitempty"`
+	ListePasst    *float64    `json:"liste_passt,omitempty"` // Wahrscheinlichkeit, dass eine vorhandene Liste passt
+	Liste         string      `json:"liste,omitempty"`       // gewählte Liste („L12 Filme“)
+	ListeSicher   float64     `json:"liste_sicher,omitempty"`
+	MindestSicher float64     `json:"mindest_sicher"`
 	list          *store.List // sicher gewählte Liste (nil = keine Vorgabe)
 }
 
@@ -83,11 +83,12 @@ func decisionName(opts []decisionOption, key string) string {
 }
 
 // decide stellt die Fragen (nil = kein Entscheidungsmodell eingerichtet oder keine Antwort; im Log vermerkt).
-func (a *App) decide(ctx context.Context, what, purpose, state string, q map[string]openai.DecisionQuestion) (map[string]openai.DecisionAnswer, *float64) {
-	if a.AI.First(openai.AreaDecision) == nil {
+// prompt ist die Kennung der Registry (notiz_entscheidung, einsortieren_entscheidung …).
+func (a *App) decide(ctx context.Context, what, prompt, state string, q map[string]openai.DecisionQuestion) (map[string]openai.DecisionAnswer, *float64) {
+	if a.AI.FirstFor(prompt) == nil {
 		return nil, nil
 	}
-	answers, cost, err := a.AI.Decide(openai.WithTag(a.tagged(ctx), openai.Tag{Purpose: purpose}), state, q)
+	answers, cost, err := a.AI.Decide(a.tagged(ctx), prompt, state, q)
 	if err != nil {
 		logf("%s: Entscheidungsmodell ohne Ergebnis, die KI entscheidet selbst: %v", what, err)
 		return nil, cost
@@ -157,7 +158,7 @@ func (a *App) sureList(ans map[string]openai.DecisionAnswer, byKey map[string]*s
 // decideNote: Einordnung der Notiz vor der Auswertung (nil = kein Entscheidungsmodell eingerichtet oder keine Antwort).
 // withAction: auch „Aktion“ (Befehl an den Agenten) als Typ anbieten.
 func (a *App) decideNote(ctx context.Context, jobID, text string, withAction bool) (*noteDecision, *float64) {
-	if a.AI.First(openai.AreaDecision) == nil {
+	if a.AI.FirstFor("notiz_entscheidung") == nil {
 		return nil, nil
 	}
 	kinds, kindQ := decisionKinds, "Ist diese Sprachnotiz ein Termin oder eine Notiz?"
@@ -175,7 +176,7 @@ func (a *App) decideNote(ctx context.Context, jobID, text string, withAction boo
 	if crit != nil {
 		listQuestions(questions, "diese Sprachnotiz", crit)
 	}
-	answers, cost := a.decide(ctx, "Auftrag "+jobID, "entscheidung", text, questions)
+	answers, cost := a.decide(ctx, "Auftrag "+jobID, "notiz_entscheidung", text, questions)
 	if answers == nil {
 		return nil, cost
 	}
@@ -236,8 +237,9 @@ func (d *noteDecision) hint() string {
 }
 
 // decideList: vorhandene Liste für eine Planung oder alte Notiz per Entscheidungsmodell (nil = keine sichere Wahl).
-func (a *App) decideList(ctx context.Context, what, subject, state string) (*store.List, *float64) {
-	if a.AI.First(openai.AreaDecision) == nil {
+// prompt: einsortieren_entscheidung (Planung) oder nachtrag_entscheidung (alte Notizen).
+func (a *App) decideList(ctx context.Context, what, prompt, subject, state string) (*store.List, *float64) {
+	if a.AI.FirstFor(prompt) == nil {
 		return nil, nil
 	}
 	crit, byKey, err := a.listChoices()
@@ -246,7 +248,7 @@ func (a *App) decideList(ctx context.Context, what, subject, state string) (*sto
 	}
 	q := map[string]openai.DecisionQuestion{}
 	listQuestions(q, subject, crit)
-	answers, cost := a.decide(ctx, what, "einsortieren", state, q)
+	answers, cost := a.decide(ctx, what, prompt, state, q)
 	if answers == nil {
 		return nil, cost
 	}
@@ -263,7 +265,7 @@ func (a *App) decideList(ctx context.Context, what, subject, state string) (*sto
 
 // decidePlanning: setzt die Runde eine offene Planung fort? Liefert die Planung (sicher ja), neu = sicher nein.
 func (a *App) decidePlanning(ctx context.Context, j *store.Job, open []*store.Planning, list string) (p *store.Planning, neu bool, cost *float64) {
-	if a.AI.First(openai.AreaDecision) == nil || len(open) > maxDecisionOptions {
+	if a.AI.FirstFor("planung_entscheidung") == nil || len(open) > maxDecisionOptions {
 		return nil, false, nil
 	}
 	crit, byID := map[string]string{}, map[string]*store.Planning{}
@@ -281,7 +283,7 @@ func (a *App) decidePlanning(ctx context.Context, j *store.Job, open []*store.Pl
 			Criteria: map[string]string{"true": "Die Notiz gehört erkennbar zu einer der offenen Planungen.", "false": "Die Notiz ist ein neues Vorhaben."}},
 		"planung": {Type: "choice", Instructions: "Welche offene Planung setzt diese Sprachnotiz am ehesten fort?" + decisionData, Criteria: crit},
 	}
-	answers, cost := a.decide(ctx, "Auftrag "+j.ID, "zuordnung", j.Transcript, q)
+	answers, cost := a.decide(ctx, "Auftrag "+j.ID, "planung_entscheidung", j.Transcript, q)
 	if answers == nil {
 		return nil, false, cost
 	}

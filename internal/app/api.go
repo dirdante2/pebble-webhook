@@ -523,6 +523,15 @@ func (a *App) handlePlanning(w http.ResponseWriter, r *http.Request) {
 	if known {
 		m["kosten_usd"] = total
 	}
+	refs := make([]string, 0, len(rounds))
+	for _, rd := range rounds {
+		refs = append(refs, rd.ID)
+	}
+	if reqs, err := a.System.DB.AIRequestsByRefs(a.UserID, refs); err != nil {
+		logf("KI-Anfragen Planung %s: %v", p.ID, err)
+	} else if len(reqs) > 0 {
+		m["ki_anfragen"] = a.aiRequestsJSON(reqs)
+	}
 	if plan := parsePlan(p.Plan); plan != nil {
 		m["plan"] = plan
 		m["text"] = "# " + plan.Titel + "\n\n" + a.renderPlan(plan, rounds)
@@ -564,12 +573,12 @@ func (a *App) handleJob(w http.ResponseWriter, r *http.Request) {
 	if j.CostUSD != nil {
 		m["kosten_usd"] = *j.CostUSD
 	}
-	// KI-Anfragen dieses Auftrags aus dem Protokoll: je Bereich, Anbieter und Modell mit rohen Tokens und Kosten.
-	// Ältere Aufträge haben keine Zeilen; für sie bleibt nur kosten_usd.
-	if usage, err := a.System.DB.AIUsageByRef(a.UserID, j.ID); err != nil {
+	// KI-Anfragen dieses Auftrags aus dem Protokoll: jede einzeln mit Prompt, Channel, Modell, Tokens und Kosten;
+	// Entscheidungsanfragen mit ihrer Antwort. Ältere Aufträge haben keine Zeilen; für sie bleibt nur kosten_usd.
+	if reqs, err := a.System.DB.AIRequestsByRef(a.UserID, j.ID); err != nil {
 		logf("KI-Anfragen %s: %v", j.ID, err)
-	} else if len(usage) > 0 {
-		m["ki_anfragen"] = aiUsageJSON(usage)
+	} else if len(reqs) > 0 {
+		m["ki_anfragen"] = a.aiRequestsJSON(reqs)
 	}
 	text := j.Transcript
 	switch j.Mode {
@@ -593,7 +602,7 @@ func (a *App) handleJob(w http.ResponseWriter, r *http.Request) {
 		if l, items := a.jobList(j.ID); l != nil {
 			list := make([]map[string]any, 0, len(items))
 			for _, it := range items {
-				list = append(list, itemJSON(it))
+				list = append(list, a.itemJSON(it))
 			}
 			m["liste"] = map[string]any{"id": l.ID, "nr": l.Nr, "name": l.Name, "projekt": l.Project, "punkte": list}
 		}
@@ -1147,26 +1156,53 @@ func (a *App) handleIntake(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-// handleCosts liefert die KI-Kosten der letzten 30 Tage: je Tag und Art, getrennt nach Diktat und Planung.
-// Der Tag ist der Eingangstag des Auftrags in der Zeitzone des Servers.
+// handleCosts liefert die KI-Kosten der letzten 30 Tage, komplett aus dem Protokoll der Anfragen (ai_requests):
+// je Tag (Zeitpunkt der Anfrage, Zeitzone des Servers), je Channel mit seinen Prompts und Modellen, und je
+// Anbieter/Modell. Altzeilen (bis 4.10) erscheinen unter dem Channel ihres früheren Bereichs; der Übertrag aus der
+// Zeit vor dem Protokoll steht als eigener Betrag.
 func (a *App) handleCosts(w http.ResponseWriter, r *http.Request) {
 	const days = 30
 	now := time.Now()
 	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -(days - 1))
-	jobs, err := a.DB.Since(start.UnixMilli())
+	reqs, err := a.System.DB.AIRequestsSince(a.UserID, start.UnixMilli())
 	if err != nil {
 		writeErr(w, 500, "speicher", "Datenbankfehler")
 		return
 	}
-	type day struct {
-		Tag     string  `json:"tag"`
-		Diktat  float64 `json:"diktat"`
-		Planung float64 `json:"planung"`
-	}
-	type total struct {
+	type agg struct {
 		USD        float64 `json:"usd"`
 		Anzahl     int     `json:"anzahl"`
-		OhneKosten int     `json:"ohne_kosten"`
+		OhneKosten int     `json:"ohne_kosten,omitempty"`
+		TokensIn   int64   `json:"tokens_ein,omitempty"`
+		TokensOut  int64   `json:"tokens_aus,omitempty"`
+		Suchen     int64   `json:"suchen,omitempty"`
+		Sekunden   float64 `json:"sekunden,omitempty"`
+		Bilder     int64   `json:"bilder,omitempty"`
+	}
+	add := func(t *agg, u store.AIRequest) {
+		t.Anzahl++
+		if u.Cost != nil {
+			t.USD += *u.Cost
+		} else {
+			t.OhneKosten++
+		}
+		if u.TokensIn != nil {
+			t.TokensIn += int64(*u.TokensIn)
+		}
+		if u.TokensOut != nil {
+			t.TokensOut += int64(*u.TokensOut)
+		}
+		t.Suchen += int64(u.Searches)
+		if u.Seconds != nil {
+			t.Sekunden += *u.Seconds
+		}
+		t.Bilder += int64(u.Images)
+	}
+	type day struct {
+		Tag       string             `json:"tag"`
+		USD       float64            `json:"usd"`
+		Anzahl    int                `json:"anzahl"`
+		JeChannel map[string]float64 `json:"je_channel,omitempty"`
 	}
 	series := make([]day, days)
 	index := map[string]int{}
@@ -1174,68 +1210,131 @@ func (a *App) handleCosts(w http.ResponseWriter, r *http.Request) {
 		series[i].Tag = start.AddDate(0, 0, i).Format("2006-01-02")
 		index[series[i].Tag] = i
 	}
-	totals := map[string]*total{"diktat": {}, "planung": {}}
-	kinds := map[string]float64{"transkription": 0, "titel_zuordnung": 0, "auswertung": 0, "recherche": 0}
-	val := func(p *float64) float64 {
-		if p == nil {
-			return 0
-		}
-		return *p
-	}
-	for _, j := range jobs {
-		t := totals[j.Mode]
-		sum := val(j.CostTranscribe) + val(j.CostAux) + val(j.CostUSD)
-		t.USD += sum
-		t.Anzahl++
-		// Ein KI-Schritt lief, aber sein Betrag fehlt (Preis nicht konfiguriert oder Altbestand): sichtbar zählen.
-		if ((j.TranscriptSource == sourceOpenAI || j.TranscriptSource == sourceFallback) && j.CostTranscribe == nil) ||
-			(j.Mode == "diktat" && j.Result != "" && j.CostUSD == nil) ||
-			(j.Mode == "planung" && (j.AssignHow == "ki" || j.AssignHow == "entscheidung") && j.CostAux == nil) ||
-			(j.Mode == "planung" && j.Result != "" && j.CostUSD == nil) {
-			t.OhneKosten++
-		}
-		kinds["transkription"] += val(j.CostTranscribe)
-		kinds["titel_zuordnung"] += val(j.CostAux)
-		// Hauptanfrage: bei Notizen die Auswertung, bei Planungs-Runden die Recherche.
-		if j.Mode == "diktat" {
-			kinds["auswertung"] += val(j.CostUSD)
-		} else {
-			kinds["recherche"] += val(j.CostUSD)
-		}
-		if i, ok := index[time.UnixMilli(j.ReceivedAt).In(now.Location()).Format("2006-01-02")]; ok {
-			if j.Mode == "diktat" {
-				series[i].Diktat += sum
-			} else {
-				series[i].Planung += sum
+	total, carry := agg{}, 0.0
+	channels := map[string]*agg{}
+	prompts := map[string]map[string]*agg{}                 // Channel → Prompt-Kennung
+	promptModels := map[string]map[string]map[string]*agg{} // Channel → Prompt → Anbieter · Modell
+	models := map[string]*agg{}
+	promptTitles, promptOrder := map[string]string{}, map[string][]string{}
+	for _, u := range reqs {
+		if u.Legacy && u.Prompt == store.AIPurposeCarry {
+			if u.Cost != nil {
+				carry += *u.Cost
 			}
+			continue
+		}
+		ch := a.requestChannel(u)
+		add(&total, u)
+		if channels[ch] == nil {
+			channels[ch] = &agg{}
+			prompts[ch], promptModels[ch] = map[string]*agg{}, map[string]map[string]*agg{}
+		}
+		add(channels[ch], u)
+		key := u.Prompt
+		if key == "" {
+			key = ch
+		}
+		if prompts[ch][key] == nil {
+			prompts[ch][key] = &agg{}
+			promptModels[ch][key] = map[string]*agg{}
+			promptOrder[ch] = append(promptOrder[ch], key)
+			promptTitles[key] = a.requestTitle(u)
+		}
+		add(prompts[ch][key], u)
+		mk := strings.TrimSpace(u.Provider + " · " + u.Model)
+		if promptModels[ch][key][mk] == nil {
+			promptModels[ch][key][mk] = &agg{}
+		}
+		add(promptModels[ch][key][mk], u)
+		if models[mk] == nil {
+			models[mk] = &agg{}
+		}
+		add(models[mk], u)
+		if i, ok := index[time.UnixMilli(u.At).In(now.Location()).Format("2006-01-02")]; ok {
+			if u.Cost != nil {
+				series[i].USD += *u.Cost
+				if series[i].JeChannel == nil {
+					series[i].JeChannel = map[string]float64{}
+				}
+				series[i].JeChannel[ch] += *u.Cost
+			}
+			series[i].Anzahl++
 		}
 	}
-	// Je Anbieter und Modell aus dem Protokoll der Anfragen: rohe Tokens und Kosten nach den Preisen, die bei der
-	// Anfrage galten – auch Lernlauf, Einsortieren und alles andere ohne Auftrag.
-	usage, err := a.System.DB.AIUsageSince(a.UserID, start.UnixMilli())
-	if err != nil {
-		writeErr(w, 500, "speicher", "Datenbankfehler")
-		return
-	}
-	// Entscheidungsmodell: steckt in den Beträgen der Aufträge (Auswertung, Zuordnung); hier nur als „davon“ aus dem Protokoll.
-	decided := 0.0
-	for _, u := range usage {
-		if u.Area == config.AreaDecision && u.Cost != nil {
-			decided += *u.Cost
+	chOut := []map[string]any{}
+	for _, ch := range config.AIChannels {
+		t := channels[ch]
+		if t == nil {
+			continue
 		}
+		ps := []map[string]any{}
+		for _, key := range promptOrder[ch] {
+			ms := []map[string]any{}
+			for mk, mt := range promptModels[ch][key] {
+				ms = append(ms, map[string]any{"name": mk, "werte": mt})
+			}
+			sort.Slice(ms, func(i, j int) bool { return ms[i]["name"].(string) < ms[j]["name"].(string) })
+			ps = append(ps, map[string]any{"prompt": key, "titel": promptTitles[key], "werte": prompts[ch][key], "modelle": ms})
+		}
+		sort.SliceStable(ps, func(i, j int) bool { return ps[i]["werte"].(*agg).USD > ps[j]["werte"].(*agg).USD })
+		chOut = append(chOut, map[string]any{"channel": ch, "titel": a.T(config.ChannelLabel(ch)), "werte": t, "prompts": ps})
 	}
+	// Altzeilen, deren früherer Bereich keinem Channel entspricht (sollte nicht vorkommen): hinten anhängen.
+	for ch, t := range channels {
+		if slices.Contains(config.AIChannels, ch) {
+			continue
+		}
+		chOut = append(chOut, map[string]any{"channel": ch, "titel": ch, "werte": t, "prompts": []map[string]any{}})
+	}
+	mOut := []map[string]any{}
+	for mk, mt := range models {
+		mOut = append(mOut, map[string]any{"name": mk, "werte": mt})
+	}
+	sort.Slice(mOut, func(i, j int) bool { return mOut[i]["werte"].(*agg).USD > mOut[j]["werte"].(*agg).USD })
 	writeJSON(w, 200, map[string]any{
-		"entscheidung_usd": decided,
-		"tage": series, "summen": totals, "arten": kinds, "limit_usd": a.Cfg.ResearchLimitUSD, "anfragen": aiUsageJSON(usage),
+		"tage": series, "gesamt": total, "channels": chOut, "modelle": mOut,
+		"uebertrag_usd": carry, "limit_usd": a.Cfg.ResearchLimitUSD,
 	})
 }
 
-// aiUsageJSON: Gruppen des Protokolls für die Web-App; fehlende Werte (nicht bekannt) bleiben weg statt 0.
-func aiUsageJSON(usage []store.AIUsage) []map[string]any {
-	out := make([]map[string]any, 0, len(usage))
-	for _, u := range usage {
-		m := map[string]any{"bereich": u.Area, "zweck": u.Purpose, "eintrag": u.EntryID, "anbieter": u.Provider, "modell": u.Model,
-			"anzahl": u.Requests, "suchen": u.Searches, "bilder": u.Images}
+// requestChannel: Channel einer Protokollzeile; Altzeilen über die Abbildung ihres früheren Bereichs.
+func (a *App) requestChannel(u store.AIRequest) string {
+	if !u.Legacy {
+		return u.Channel
+	}
+	if c, ok := config.LegacyAreaChannel[u.Channel]; ok {
+		return c
+	}
+	return u.Channel
+}
+
+// requestTitle: Anzeigename einer Protokollzeile – Registry, sonst Alt-Namen (bis 4.10), sonst roh.
+func (a *App) requestTitle(u store.AIRequest) string {
+	if p := config.PromptByID(u.Prompt); p != nil && (!u.Legacy || p.ID == u.Prompt) {
+		return a.T(p.Title)
+	}
+	if u.Legacy {
+		if t, ok := config.LegacyPurposeTitle[u.Prompt]; ok {
+			return a.T(t)
+		}
+		if u.Prompt == "" {
+			return a.T(config.ChannelLabel(u.Channel))
+		}
+	}
+	if u.Prompt != "" {
+		return u.Prompt
+	}
+	return u.Channel
+}
+
+// aiRequestsJSON: einzelne Protokollzeilen für die Web-App; fehlende Werte (nicht bekannt) bleiben weg statt 0.
+func (a *App) aiRequestsJSON(reqs []store.AIRequest) []map[string]any {
+	out := make([]map[string]any, 0, len(reqs))
+	for _, u := range reqs {
+		ch := a.requestChannel(u)
+		m := map[string]any{"zeit": u.At, "prompt": u.Prompt, "titel": a.requestTitle(u),
+			"channel": ch, "channel_titel": a.T(config.ChannelLabel(ch)),
+			"anbieter": u.Provider, "modell": u.Model, "suchen": u.Searches, "bilder": u.Images}
 		if u.TokensIn != nil {
 			m["tokens_ein"] = *u.TokensIn
 		}
@@ -1247,6 +1346,12 @@ func aiUsageJSON(usage []store.AIUsage) []map[string]any {
 		}
 		if u.Cost != nil {
 			m["kosten_usd"] = *u.Cost
+		}
+		if u.Answer != "" {
+			var ans map[string]map[string]any
+			if json.Unmarshal([]byte(u.Answer), &ans) == nil {
+				m["entscheidung"] = ans
+			}
 		}
 		out = append(out, m)
 	}

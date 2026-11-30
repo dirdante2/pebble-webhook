@@ -28,7 +28,7 @@ func (a *App) transcribeAudio(ctx context.Context, name string, audio []byte, mi
 	var reasons []string
 	ki := a.KI()
 	prompt := a.transcribePrompt()
-	for _, e := range ki.AI.Active(config.AreaTranscribe) {
+	for _, e := range ki.AI.Active(config.ChannelTranscribe) {
 		if e.Access == config.EntryPebble {
 			continue
 		}
@@ -38,7 +38,7 @@ func (a *App) transcribeAudio(ctx context.Context, name string, audio []byte, mi
 				zero := 0.0
 				addCost(cost, &zero)
 				// Auch die lokale Transkription steht im Protokoll (Kosten 0), damit es alle Anfragen zeigt.
-				u := openai.Usage{UserID: a.UserID, Ref: openai.TagOf(ctx).Ref, Area: openai.AreaTranscribe, EntryID: e.ID,
+				u := openai.Usage{UserID: a.UserID, Ref: openai.TagOf(ctx).Ref, Channel: openai.ChannelTranscribe, Prompt: openai.ChannelTranscribe, EntryID: e.ID,
 					Provider: "Whisper", Model: ki.WhisperModel, Cost: &zero}
 				if seconds >= 0 {
 					u.Seconds = &seconds

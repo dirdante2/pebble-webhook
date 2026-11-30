@@ -6,7 +6,7 @@ Stände eines Auftrags: `neu` → `transkribiert` → (`zugeordnet`, nur Planung
 
 ## Aufnahme vom Pebble (Notiz)
 
-1. Pebble-App → `POST /api/v1/pebble/hook` (multipart: `audio`, `transcription`, `recordedAt`; Token-Header und HMAC-Signatur).
+1. Pebble-App → `POST /api/v1/webhooks` (Webhook der Art `pebble`, siehe „Webhook-Eingang“; multipart: `audio`, `transcription`, `recordedAt`; Token-Header und HMAC-Signatur).
 2. Prüfen: Rate-Limit → Token → Größe (`HOOK_MAX_MB`) → Signatur und Zeitfenster (5 min). Bekannte Zustellung → `200`, nichts doppelt.
 3. Audio verschlüsselt speichern → Auftrag anlegen → erst dann `200`. Speicherfehler → `507`, die Pebble-App wiederholt.
 4. Transkription nach der eingestellten Reihenfolge (Cloud, Whisper lokal oder Pebble-Transkript).
@@ -38,11 +38,73 @@ Stände eines Auftrags: `neu` → `transkribiert` → (`zugeordnet`, nur Planung
 4. Beim Ziehen gleitet die Vorschau mit; am Ende der Reihe bewegt sich nichts.
 5. „Zurück“ führt weiter zur Ausgangsansicht.
 
-## KI-Anbieter je Bereich
+## KI-Channels und Prompts
 
 1. Status → KI: Zugänge anlegen (OpenAI-kompatibel, lokal, SearXNG).
-2. Je Bereich (Transkription, Kurztitel, Auswertung, Recherche, Bilder, Entscheidung) eine Reihenfolge mit Modell, Preisen und Monatslimit.
-3. Aufruf: erster Eintrag unter seinem Limit; Fehler oder Limit → nächster. Kosten je Anfrage werden protokolliert.
+2. Je **Channel** (Transkription, Aufwand niedrig/mittel/hoch, Webrecherche, Bilder, Entscheidung) eine Reihenfolge mit Modell, Preisen und Monatslimit. Channels sind allgemein – welche Aufgabe auf welchem Channel läuft, bestimmt die Prompt-Zuordnung.
+3. Jede KI-Aufrufstelle ist ein **Prompt** mit fester Kennung (Registry `internal/config/prompts.go`: Titel, Einsatzort, Vorgabe-Channel). Status → KI → Prompts zeigt je Channel die Prompts und stellt je Prompt den Channel um (`KI_PROMPT_CHANNELS`, nur Abweichungen); feste Prompts (Transkription, Bilder, Entscheidungen) sind API-gebunden.
+4. Aufruf: Prompt → Channel → erster Eintrag unter seinem Limit; Fehler oder Limit → nächster. Jede Anfrage steht im Protokoll (`ai_requests`) mit Channel, Prompt, Modell, Tokens, Kosten und – bei Entscheidungen – der Antwort.
+5. Migration von 4.10 (KI_BEREICHE): kurztitel → aufwand-niedrig, auswertung → aufwand-mittel, aufwand-hoch = Kopie der Auswertung (neue Eintrags-Kennungen, eigenes Limit), Mail-Einträge inaktiv an aufwand-niedrig. KI_BEREICHE bleibt für ein Downgrade stehen; gespeichert wird KI_CHANNELS beim ersten Speichern der KI-Seite.
+
+### Welcher Prompt läuft über welchen Channel (Vorgaben)
+
+```mermaid
+flowchart LR
+  subgraph Notizen
+    N1[Diktat auswerten · lists.go] --> P_na(notiz_auswertung)
+    N2[Vorab entscheiden · lists.go] --> P_ne(notiz_entscheidung)
+    N0[Aufnahme · transkription.go] --> P_t(transkription)
+  end
+  subgraph Planung
+    L1[Runde zuordnen · plan.go] --> P_pz(planung_zuordnung)
+    L2[Vorab entscheiden · plan.go] --> P_pe(planung_entscheidung)
+    L3[Recherche · plan.go] --> P_pr(planung_recherche)
+    L4[Einsortieren · groups.go] --> P_pi(planung_einsortieren)
+    L5[Einsortieren vorab · groups.go] --> P_ie(einsortieren_entscheidung)
+  end
+  subgraph Mail und Sendungen
+    M1[Mail lesen · mailpruefung.go] --> P_ml(mail_lesen)
+    M2[Mail pruefen · mailpruefung.go] --> P_mp(mail_pruefung)
+    M3[Sendung erkennen · sendungen.go] --> P_ma(mail_auswertung)
+    M4[Paket zuordnen · sendungen.go] --> P_sz(sendung_zuordnen)
+    M5[Details · sendung_details.go] --> P_sd(sendung_details)
+  end
+  subgraph Listen und Gedaechtnis
+    G1[Beschreibungen · groups.go] --> P_be(beschreibungen)
+    G2[Lernlauf · memory.go] --> P_ll(lernlauf)
+    G3[Beobachtungen · memory.go] --> P_bo(beobachtungen)
+  end
+  subgraph Nachtrag CLI
+    C1[Notizen einsortieren · groups.go] --> P_ni(nachtrag_einsortieren)
+    C2[Vorab entscheiden · groups.go] --> P_nd(nachtrag_entscheidung)
+    C3[Termine nachtragen · termine.go] --> P_tn(termin_nachtrag)
+  end
+  subgraph Agent
+    A1[Kurztitel · agent.go] --> P_ak(agent_kurztitel)
+    A2[Freigabe erklaeren · agent.go] --> P_fe(freigabe_erklaerung)
+    A3[Nur-Lesen-Pruefung · agent.go] --> P_ap(agent_pruefung)
+    A4[Schritt passt · agent_passt.go] --> P_as(agent_passt)
+  end
+  subgraph Medien
+    D1[Bild erzeugen · medien.go] --> P_bi(bild_erzeugen)
+    D2[Trailer suchen · medien.go] --> P_tr(trailer_recherche)
+  end
+  P_t --> C_T[[transkription]]
+  P_ml & P_pz & P_be & P_tn & P_ak & P_fe --> C_L[[aufwand-niedrig]]
+  P_na & P_ma & P_sz & P_sd & P_pi & P_ni & P_bo --> C_M[[aufwand-mittel]]
+  P_ll --> C_H[[aufwand-hoch]]
+  P_pr & P_tr --> C_R[[recherche]]
+  P_ne & P_mp & P_pe & P_ie & P_nd & P_ap & P_as --> C_E[[entscheidung]]
+  P_bi --> C_B[[bilder]]
+```
+
+## Preisliste von OpenAI
+
+1. Start: gespeicherte Liste aus kv `openai-preisliste` laden (fehlt sie, gelten die Preise im Code).
+2. Stündlich prüfen: OpenAI-Zugang da und Liste älter als 30 Tage → Preisseite (developers.openai.com/api/docs/pricing) abrufen, höchstens ein Versuch je Tag; „Prüfen“ am OpenAI-Zugang ruft sofort ab.
+3. Tabellen der Seite auswerten: Text Standard-Stufe (Eingabe, Cache, Ausgabe), Bilder (Text-Eingabe, Bild-Ausgabe), Transkription je Minute, Websuche je 1000 Aufrufe.
+4. Fehlt ein Textmodell der Auswahl → Fehler ins Log, alte Liste bleibt.
+5. Sonst speichern, geänderte Preise ins Log, Router mit neuen Preisen tauschen; Einträge tragen keine eigenen Preise.
 
 ## Vorlage der Modellwahl (OpenRouter)
 
@@ -60,7 +122,7 @@ Nur mit Eintrag im Bereich Entscheidung (OpenRouter-Decisions-API); Antwort gilt
 2. Sichere Liste → Auswertung sieht nur diese Liste und muss sie nehmen; Vorrang behalten „Liste N“ im Diktat, Anweisungen des Nutzers und die Liste einer Bezugsnotiz. Sicher kein Termin → `art` termin gilt nicht.
 3. Abgeschlossene Planung und Nachtrag alter Notizen: „passt eine Liste?“ + welche → sicher: direkt einsortiert, sonst KI-Anfrage.
 4. Planungs-Runde: „setzt eine offene Planung fort?“ + welche → sicher ja: angehängt (`entscheidung`), sicher nein ohne „Weiter“: neue Planung, sonst KI-Zuordnung.
-5. Antworten (mit Sicherheit) stehen an der Notiz unter `entscheidung`; Kosten zählen zur Notiz bzw. Runde.
+5. Antworten (mit Sicherheit) stehen an der Notiz unter `entscheidung` und je Anfrage im Protokoll (`ai_requests.answer`, kompaktes JSON je Frage); Kosten zählen zur Notiz bzw. Runde.
 
 ## Listen, Gruppen, Tags
 
@@ -130,10 +192,27 @@ Nur mit Eintrag im Bereich Entscheidung (OpenRouter-Decisions-API); Antwort gilt
 
 1. Optional (Admin-Schalter): monatlich verschlüsselt App-ID, Version und Ring-Nutzung je anonymem Ring-Hash.
 2. Ohne eingebauten Empfänger ist die Funktion aus.
+3. Zweiter Schalter „KI-Tokens und Modelle senden“ (TELEMETRY_AI, Vorgabe an, nur mit Statistik): jeder Statistik-Bericht (Monats- und Sofort-Bericht) trägt `ki` = Fenster tag/woche/monat (1, 7, 30 Tage) je Modell und Channel mit Anfragen und Tokens (kein Datum, keine Kosten, kein Anbieter).
+4. Empfänger (pebble-admin) prüft die Felder, ersetzt alle Zeilen der Installation in `ki_nutzung`; Stände älter als 35 Tage zählen nicht. statistik.json: je Fenster und Channel die Top-3-Modelle (nach Anfragen; gleiches Modell über verschiedene Anbieter zusammengezählt, Name ohne Anbieter-Präfix) mit Tokens je Anfrage und `preis_anfrage` = Ø-Tokens × heutiger Preis aus dem OpenRouter-Katalog (pebble-admin holt ihn täglich).
+5. App holt `ki_channels` mit der Lebensdauer (6 h zwischengespeichert; nur wer selbst KI-Daten sendet, bekommt sie), zeigt sie unter Statistik mit Tabs 1 Tag / 1 Woche / 1 Monat: je Channel eine Karte: Anteilsbalken der Anfragen, je Modell Kosten je Anfrage als Spanne Min–Max der Installationen mit Ø und schwarzem Strich für die eigene Installation (eigene Tokens `ki_eigene` × Preise des Empfängers), Tokens unter „Erweitert“.
+
+## Webhook-Eingang
+
+1. Benutzer › Webhooks: anlegen (Name, Art `pebble` | `sendungen` | `notiz`). Token-Hash in `user_tokens` (Art `hook`, Id = Kennung des Webhooks), Name/Token/Secret im kv `webhooks` der Nutzer-DB. Der Zugang der Pebble-App ist der erste Eintrag (einmalig aus `pebble_zugang` übernommen).
+2. Absender → `POST /api/v1/webhooks`: Rate-Limit → Token-Header → Nutzer-DB offen (sonst `503`) → Größe → Kopfdaten `X-Webhook-Version/-Event-Id/-Event/-Timestamp/-Test/-Signature` (Pebble-App: `X-Index-*`) → Signatur (HMAC-SHA256 über `v1\n<Zeit>\n<Kennung>\n<Ereignis>\n<0|1>\n<Körper>`) und Zeitfenster (5 min).
+3. Stand je Webhook im kv `webhook_stand:<id>`: letzter Empfang, bei Ablehnung der Grund; eine angenommene Zustellung räumt den Fehler ab.
+4. Test-Zustellung: nur Stand (Pebble-App zusätzlich „Letzter Test“).
+5. Art `pebble`: Aufnahme wie unter „Aufnahme vom Pebble“.
+6. Körper der übrigen Arten: `{version: 1, id, type, data}`. Art `notiz`: `data.text` → Notiz (Quelle `webhook`), normale Auswertung; Doppelte über `delivery_id`.
+7. Art `sendungen` (`order.*`, `shipment.*`, `return.*`, `account.*`): Ereignis-Kennung merken (kv `webhook_events:<id>`; bekannt → `200` ohne Wirkung, gescheitert → wieder frei). `account.*` → Meldung am Webhook + Push.
+8. Zuordnung: Kennung des Absenders `shipment_id` (kv `webhook_refs:<id>`) → gleiche Sendungsnummer → die eine noch freie offene Sendung der Bestellung (auch aus Mail oder MCP) → keine da: neues Paket. Stand nur, wenn nicht älter. Unbekannter Status → `422`.
+8a. Mehrere kämen in Frage: `200` „wird zugeordnet“, das Ereignis wird ein Eintrag (Quelle `webhook`), der Worker lässt die KI zuordnen (`sendung_zuordnen`, wie bei Mails). Zugeordnet → Eintrag hängt an der Notiz der Sendung; unklar → kein Statuswechsel, Hinweis an den Sendungen. Folge-Ereignisse desselben Pakets warten in derselben Reihe.
+8b. Keine doppelten Sendungen über Mail, MCP und Webhook: Führt ein Webhook-Absender Pakete einer Bestellung, legen Mail und MCP dort kein weiteres an – Mail: KI-Zuordnung, MCP: Rückfrage mit Kandidaten.
+9. `shipment.photo_available`: Foto (base64 in `data.photo.data`) verschlüsselt an die Sendungs-Notiz, höchstens 2.
 
 ## Adressen von außen
 
-1. Alle Eingänge liegen versioniert unter `/api/v1/…`: Pebble-Webhook `/api/v1/pebble/hook`, Kalender-Abo `/api/v1/calendar/<token>.ics`, MCP `/api/v1/mcp` mit OAuth unter `/api/v1/oauth/…`, Rücksprung von OpenRouter `/api/v1/ai/connect/openrouter`. Die Einrichtung nennt nur diese.
+1. Alle Eingänge liegen versioniert unter `/api/v1/…`: Webhooks `/api/v1/webhooks` (bis 4.10 `/api/v1/pebble/hook`: läuft weiter und zeigt „Adresse geändert“), Kalender-Abo `/api/v1/calendar/<token>.ics`, MCP `/api/v1/mcp` mit OAuth unter `/api/v1/oauth/…`, Rücksprung von OpenRouter `/api/v1/ai/connect/openrouter`. Die Einrichtung nennt nur diese.
 2. Neue Version (`/api/v2/…`): die vorige bleibt gültig, jeder Aufruf wird gezählt, und die Web-App zeigt „Adresse geändert“ mit der neuen Adresse (30 Tage nach dem letzten Aufruf; „Erledigt“ blendet aus). Die Adressen vor v1 gibt es nicht mehr.
 
 ## Aktion (Befehl an den Agenten)

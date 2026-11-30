@@ -237,22 +237,22 @@ func (s *System) handleKIConnectDone(w http.ResponseWriter, r *http.Request) {
 		accs = append(accs, config.AIAccess{ID: id, Name: uniqueAccessName(accs, "OpenRouter"), Kind: "openrouter", Key: key})
 	}
 	areas := map[string][]config.AIEntry{}
-	for k, v := range ai.Areas {
+	for k, v := range ai.Channels {
 		areas[k] = append([]config.AIEntry{}, v...)
 	}
 	if in.Zugang == "" {
 		assignFreeAreas(areas, id, ensureORCatalog(r.Context(), s.DB, true))
 	}
 	logf("KI: OpenRouter-Konto verbunden (Zugang %s)", id)
-	s.saveAI(w, accs, areas, nil, map[string]any{"zugang": id})
+	s.saveAI(w, accs, areas, nil, nil, map[string]any{"zugang": id})
 }
 
-// assignFreeAreas: ein neu verbundener OpenRouter-Zugang übernimmt jeden Bereich, der noch keinen aktiven Eintrag hat,
-// mit der Vorgabe aus dem Katalog (Auswertung und Recherche mit der Websuche des Anbieters). Ohne Katalog bleibt der
-// Bereich frei.
+// assignFreeAreas: ein neu verbundener OpenRouter-Zugang übernimmt jeden Channel, der noch keinen aktiven Eintrag
+// hat, mit der Vorgabe aus dem Katalog (Text-Channels außer „Aufwand niedrig“ mit der Websuche des Anbieters).
+// Ohne Katalog bleibt der Channel frei.
 func assignFreeAreas(areas map[string][]config.AIEntry, id string, cat *orCatalog) {
 	t := config.ProviderTypeByID("openrouter")
-	for _, area := range t.Areas {
+	for _, area := range t.Channels {
 		active := false
 		for _, e := range areas[area] {
 			if !e.Off {
@@ -264,7 +264,7 @@ func assignFreeAreas(areas map[string][]config.AIEntry, id string, cat *orCatalo
 			continue
 		}
 		e := config.AIEntry{ID: area + "-" + newAccessID(), Access: id, Model: model}
-		if area == config.AreaDictation || area == config.AreaResearch {
+		if area == config.ChannelMid || area == config.ChannelHigh || area == config.ChannelResearch {
 			e.Search = []string{"anbieter"}
 		}
 		areas[area] = append([]config.AIEntry{e}, areas[area]...)

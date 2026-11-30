@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -59,68 +58,6 @@ func hookReply(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	fmt.Fprintf(w, `{"status":%q}`+"\n", msg)
-}
-
-// handleHook nimmt eine Pebble-Aufnahme an: prüfen, dauerhaft speichern, erst dann 2xx.
-func (a *System) handleHook(w http.ResponseWriter, r *http.Request) {
-	if !a.allow("hook:"+a.clientIP(r), a.Cfg.HookRatePerMin) {
-		hookReply(w, http.StatusTooManyRequests, "zu viele Anfragen")
-		return
-	}
-	// Der Token ordnet die Aufnahme ihrem Nutzer zu (nur sein Hash steht in system.db).
-	tok, ok := a.DB.TokenUser(store.TokenHook, r.Header.Get(a.Cfg.HookTokenHeader))
-	if !ok {
-		hookReply(w, http.StatusUnauthorized, "nicht angemeldet")
-		return
-	}
-	app, reason := a.app(tok.UserID)
-	if app == nil {
-		logf("hook: Daten von Nutzer %d nicht geöffnet (%s) – Aufnahme abgewiesen, die Pebble-App wiederholt sie", tok.UserID, reason)
-		hookReply(w, http.StatusServiceUnavailable, "Daten gesperrt")
-		return
-	}
-	access, err := app.pebbleAccess()
-	if err != nil || access.Secret == "" || subtle.ConstantTimeCompare([]byte(store.Hash(access.Token)), []byte(store.Hash(r.Header.Get(a.Cfg.HookTokenHeader)))) != 1 {
-		logf("hook: Zugang von Nutzer %d unvollständig: %v", tok.UserID, err)
-		hookReply(w, http.StatusUnauthorized, "nicht angemeldet")
-		return
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, a.Cfg.HookMaxBytes))
-	if err != nil {
-		hookReply(w, http.StatusRequestEntityTooLarge, "Aufnahme zu groß")
-		return
-	}
-	// Mitschnitt vor allen weiteren Prüfungen: auch abgewiesene Zustellungen bleiben sichtbar.
-	if a.Cfg.HookCapture {
-		rec := &hookRecorder{ResponseWriter: w}
-		dir := a.captureHook(tok.UserID, r, body, time.Now())
-		defer func() { captureReply(dir, rec.status, rec.body.Bytes()) }()
-		w = rec
-	} else {
-		a.dropCapture(tok.UserID)
-	}
-	if v := r.Header.Get("X-Index-Webhook-Version"); v != "1" {
-		hookReply(w, http.StatusBadRequest, "Webhook-Version nicht unterstützt")
-		return
-	}
-	delivery := strings.TrimSpace(r.Header.Get("X-Index-Delivery"))
-	trigger := strings.TrimSpace(r.Header.Get("X-Index-Trigger"))
-	isTest := r.Header.Get("X-Index-Test") == "true"
-	if delivery == "" || len(delivery) > 200 || trigger == "" {
-		hookReply(w, http.StatusBadRequest, "Zustellungskennung oder Geste fehlt")
-		return
-	}
-	switch err := VerifySignature(access.Secret, r.Header.Get("X-Index-Timestamp"), delivery, trigger, isTest, body,
-		r.Header.Get("X-Index-Signature"), time.Now()); err {
-	case nil:
-	case errBadTimestamp:
-		hookReply(w, http.StatusBadRequest, err.Error())
-		return
-	default:
-		hookReply(w, http.StatusUnauthorized, err.Error())
-		return
-	}
-	app.acceptHook(w, r, body, delivery, trigger, isTest)
 }
 
 // acceptHook speichert eine geprüfte Aufnahme beim Nutzer. Ein Test-Event bestätigt nur die Verbindung: es wird kein

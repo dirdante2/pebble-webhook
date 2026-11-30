@@ -47,11 +47,13 @@ var mcpToolsNotes = []map[string]any{
 				"artikel": map[string]any{"type": "array", "items": map[string]any{"type": "object", "required": []string{"name"}, "properties": map[string]any{
 					"name": map[string]any{"type": "string"}, "menge": map[string]any{"type": "integer"},
 					"preis": map[string]any{"type": "number", "description": "Einzelpreis in Euro, z. B. 12.99"}}}},
-				"status":      map[string]any{"type": "string", "enum": store.ShipStates, "description": "bestellt, versendet, in_zustellung, abholbereit (Filiale/Packstation), zugestellt (abgegeben, auch beim Nachbarn), problem (verspätet, gescheitert, beschädigt, zurück)"},
-				"status_text": map[string]any{"type": "string", "description": "Stand in einem Satz, z. B. „Beim Nachbarn Nr. 5 abgegeben“ oder „Zustellung verschiebt sich auf Montag“; eine Nachricht des Zustellers wörtlich anhängen („Nachricht des Zustellers: …“)"},
-				"status_zeit": map[string]any{"type": "string", "description": "Zeitpunkt des Stands JJJJ-MM-TTTHH:MM (Ortszeit); leer = jetzt"},
-				"erwartet":    map[string]any{"type": "string", "description": "Voraussichtliche Zustellung JJJJ-MM-TT"},
-				"details":     map[string]any{"type": "string", "description": "Alles Weitere aus der Mail als Text, Links als vollständige URL: Sendungsverfolgung, Bestellung im Shop, Summe, Versandkosten, Lieferadresse, Abholort und -frist, Zahlart. Wird Eckdaten und Links der Notiz."},
+				"status":        map[string]any{"type": "string", "enum": store.ShipStates, "description": "bestellt, etikett (Versandetikett erstellt, noch nicht übergeben), versendet, verzoegert, in_zustellung, zustellversuch (gescheitert, neuer Versuch), abholbereit (Filiale/Packstation), zugestellt (abgegeben, auch beim Nachbarn), ruecksendung (zurück an Absender), storniert, problem (beschädigt, verloren, sonstiges)"},
+				"status_text":   map[string]any{"type": "string", "description": "Stand in einem Satz, z. B. „Beim Nachbarn Nr. 5 abgegeben“ oder „Zustellung verschiebt sich auf Montag“; eine Nachricht des Zustellers wörtlich anhängen („Nachricht des Zustellers: …“)"},
+				"status_zeit":   map[string]any{"type": "string", "description": "Zeitpunkt des Stands JJJJ-MM-TTTHH:MM (Ortszeit); leer = jetzt"},
+				"erwartet":      map[string]any{"type": "string", "description": "Voraussichtliche Zustellung JJJJ-MM-TT"},
+				"lieferadresse": map[string]any{"type": "string", "description": "Lieferanschrift als Postadresse in einer Zeile „Straße Hausnummer, PLZ Ort“ (Packstation: „Packstation Nummer, PLZ Ort“), ohne Empfängername. Immer mitgeben, wenn die Mail sie nennt; nie ein Ablageort."},
+				"ablageort":     map[string]any{"type": "string", "description": "Wo das Paket abgelegt oder abgegeben wurde, z. B. „im Schuppen“, „beim Nachbarn Nr. 5“"},
+				"details":       map[string]any{"type": "string", "description": "Alles Weitere aus der Mail als Text, Links als vollständige URL: Sendungsverfolgung, Bestellung im Shop, Summe, Versandkosten, Abholort und -frist, Zahlart (Lieferadresse und Ablageort in eigenen Feldern). Wird Eckdaten und Links der Notiz."},
 				"bilder": map[string]any{"type": "array", "description": "Optional, höchstens 4: Produktfotos aus der Mail (src des img-Tags, direkte Bildadresse .jpg/.png/.webp). Werden in der Notiz als Bild gespeichert. Keine Logos, Banner, Icons oder Tracking-Pixel.", "items": map[string]any{"type": "object", "required": []string{"url"}, "properties": map[string]any{
 					"url":   map[string]any{"type": "string", "description": "Vollständige Bildadresse"},
 					"titel": map[string]any{"type": "string", "description": "Artikelname, den das Bild zeigt"}}}},
@@ -287,6 +289,15 @@ func (a *App) mcpShipments(withDone bool) (string, error) {
 		}
 		if sh.ExpectedAt > 0 && sh.Status != store.ShipDelivered {
 			fmt.Fprintf(&b, "; "+a.T("erwartet %s"), mcpWhen(time.UnixMilli(sh.ExpectedAt)))
+		}
+		if sh.Address != "" {
+			fmt.Fprintf(&b, "; %s: %s", a.T("Lieferadresse"), sh.Address)
+		}
+		if p := a.addressProblem(sh.Address); p != "" {
+			fmt.Fprintf(&b, "; %s", p)
+		}
+		if sh.DropPlace != "" {
+			fmt.Fprintf(&b, "; %s: %s", a.T("Ablageort"), sh.DropPlace)
 		}
 		b.WriteString("\n")
 	}

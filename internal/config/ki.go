@@ -13,21 +13,6 @@ import (
 	"pebble-webhook/internal/i18n"
 )
 
-// Bereiche der KI. Jeder Bereich hat eine Reihenfolge von Einträgen: der erste nutzbare erledigt den Aufruf;
-// scheitert er oder ist sein Monatslimit erreicht, übernimmt der nächste.
-const (
-	AreaTranscribe = "transkription"
-	AreaTitle      = "kurztitel"
-	AreaDictation  = "auswertung"
-	AreaResearch   = "recherche"
-	AreaImage      = "bilder"
-	AreaDecision   = "entscheidung" // Entscheidungsmodelle (OpenRouter Decisions-API): Art der Notiz vorab
-	AreaMail       = "mail"         // E-Mail lesen: günstiges Modell zieht die Fakten aus einer Mail (ohne Eintrag: Kurztitel)
-)
-
-// AIAreas: alle Bereiche in der Reihenfolge der Oberfläche.
-var AIAreas = []string{AreaTranscribe, AreaTitle, AreaMail, AreaDictation, AreaResearch, AreaImage, AreaDecision}
-
 // Besondere Einträge der Transkription (kein Zugang): Whisper auf diesem Server und der Text der Pebble-App.
 const (
 	EntryWhisper = "whisper"
@@ -95,10 +80,10 @@ func (t *ModelTemplate) Empty() bool {
 	return t.PriceMax <= 0 && t.Sort == ""
 }
 
-// Active: die genutzten Einträge eines Bereichs in ihrer Reihenfolge.
-func (a *AI) Active(area string) []AIEntry {
+// Active: die genutzten Einträge eines Channels in ihrer Reihenfolge.
+func (a *AI) Active(channel string) []AIEntry {
 	var out []AIEntry
-	for _, e := range a.Areas[area] {
+	for _, e := range a.Channels[channel] {
 		if !e.Off {
 			out = append(out, e)
 		}
@@ -106,10 +91,13 @@ func (a *AI) Active(area string) []AIEntry {
 	return out
 }
 
-// AI: Zugänge und Bereiche (Einstellungen KI_ZUGAENGE und KI_BEREICHE, als JSON).
+// AI: Zugänge, Channels und die Prompt-Zuordnung (Einstellungen KI_ZUGAENGE, KI_CHANNELS und KI_PROMPT_CHANNELS,
+// als JSON; KI_CHANNELS hieß bis 4.10 KI_BEREICHE mit den früheren Bereichen als Schlüssel).
 type AI struct {
 	Accesses []AIAccess           `json:"zugaenge"`
-	Areas    map[string][]AIEntry `json:"bereiche"`
+	Channels map[string][]AIEntry `json:"channels"`
+	// Prompts: Abweichungen der Prompt-Zuordnung von der Vorgabe der Registry (Prompt-ID → Channel).
+	Prompts map[string]string `json:"prompts,omitempty"`
 }
 
 // Access liefert den Zugang zu einer ID (nil = keiner).
@@ -124,23 +112,23 @@ func (a *AI) Access(id string) *AIAccess {
 
 // UsesWhisper: die Transkription nutzt Whisper auf diesem Server.
 func (a *AI) UsesWhisper() bool {
-	return slices.ContainsFunc(a.Active(AreaTranscribe), func(e AIEntry) bool { return e.Access == EntryWhisper })
+	return slices.ContainsFunc(a.Active(ChannelTranscribe), func(e AIEntry) bool { return e.Access == EntryWhisper })
 }
 
 // PebbleText: der Text der Pebble-App wird übernommen (erster Eintrag der Transkription).
 func (a *AI) PebbleText() bool {
-	t := a.Active(AreaTranscribe)
+	t := a.Active(ChannelTranscribe)
 	return len(t) > 0 && t[0].Access == EntryPebble
 }
 
 // OnlyPebble: es gibt nichts außer dem Text der Pebble-App (neu transkribieren geht dann nicht).
 func (a *AI) OnlyPebble() bool {
-	return !slices.ContainsFunc(a.Active(AreaTranscribe), func(e AIEntry) bool { return e.Access != EntryPebble })
+	return !slices.ContainsFunc(a.Active(ChannelTranscribe), func(e AIEntry) bool { return e.Access != EntryPebble })
 }
 
-// HasWebSearch: mindestens ein Eintrag der Webrecherche kann im Web suchen.
-func (a *AI) HasWebSearch() bool {
-	for _, e := range a.Active(AreaResearch) {
+// HasWebSearch: mindestens ein Eintrag des Channels kann im Web suchen.
+func (a *AI) HasWebSearch(channel string) bool {
+	for _, e := range a.Active(channel) {
 		if len(e.Search) > 0 {
 			return true
 		}
@@ -153,29 +141,81 @@ var aiIDRe = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
 // metricRe: Schlüssel einer Kennzahl in der Vorlage der Modellwahl (intelligenz, token_je_s …).
 var metricRe = regexp.MustCompile(`^[a-z_]{1,40}$`)
 
-// parseAI liest KI_ZUGAENGE und KI_BEREICHE; fehlen beide, entstehen sie aus den früheren Einzel-Einstellungen.
+// parseAI liest KI_ZUGAENGE, KI_CHANNELS und KI_PROMPT_CHANNELS. Ohne KI_CHANNELS entstehen die Channels aus den
+// früheren Bereichen (KI_BEREICHE, bis 4.10; die Einstellung bleibt unangetastet stehen), ohne beide aus den
+// Einzel-Einstellungen bis 4.3. Gespeichert wird der neue Stand erst beim nächsten Speichern der KI-Seite.
 func parseAI(str func(k, def string) string) (AI, []string) {
-	accRaw, areaRaw := str("KI_ZUGAENGE", ""), str("KI_BEREICHE", "")
-	if accRaw == "" && areaRaw == "" {
-		return deriveAI(str), nil
+	accRaw, chanRaw, areaRaw := str("KI_ZUGAENGE", ""), str("KI_CHANNELS", ""), str("KI_BEREICHE", "")
+	ai := AI{Channels: map[string][]AIEntry{}}
+	if promptRaw := str("KI_PROMPT_CHANNELS", ""); promptRaw != "" {
+		if err := json.Unmarshal([]byte(promptRaw), &ai.Prompts); err != nil {
+			return ai, []string{i18n.T("KI-Prompt-Zuordnung nicht lesbar")}
+		}
 	}
-	ai := AI{Areas: map[string][]AIEntry{}}
+	if accRaw == "" && chanRaw == "" && areaRaw == "" {
+		d := deriveAI(str)
+		d.Prompts = ai.Prompts
+		return d, nil
+	}
 	if accRaw != "" {
 		if err := json.Unmarshal([]byte(accRaw), &ai.Accesses); err != nil {
 			return ai, []string{i18n.T("KI-Zugänge nicht lesbar")}
 		}
 	}
-	if areaRaw != "" {
-		if err := json.Unmarshal([]byte(areaRaw), &ai.Areas); err != nil {
+	switch {
+	case chanRaw != "":
+		if err := json.Unmarshal([]byte(chanRaw), &ai.Channels); err != nil {
+			return ai, []string{i18n.T("KI-Channels nicht lesbar")}
+		}
+	case areaRaw != "":
+		areas := map[string][]AIEntry{}
+		if err := json.Unmarshal([]byte(areaRaw), &areas); err != nil {
 			return ai, []string{i18n.T("KI-Bereiche nicht lesbar")}
 		}
+		ai.Channels = channelsFromAreas(areas)
 	}
 	return ai, nil
 }
 
-// deriveAI: Zugänge und Bereiche aus den Einzel-Einstellungen bis 4.3 (OPENAI_API_KEY, TITLE_PROVIDER, …).
+// channelsFromAreas bildet die früheren Bereiche (bis 4.10) auf die Channels ab. Eintrags-Kennungen bleiben
+// unverändert (Monatslimits rechnen je Kennung weiter); nur „Aufwand hoch“ bekommt Kopien der Auswertung mit neuen
+// Kennungen, damit der Channel sofort Einträge hat – verhaltensgleich, bis ein stärkeres Modell gewählt wird.
+// Mail-Einträge, deren Zugang in „Aufwand niedrig“ noch fehlt, hängen inaktiv dort an (nichts geht verloren).
+func channelsFromAreas(areas map[string][]AIEntry) map[string][]AIEntry {
+	ch := map[string][]AIEntry{}
+	for _, c := range []string{ChannelTranscribe, ChannelResearch, ChannelImage, ChannelDecision} {
+		if list, ok := areas[c]; ok {
+			ch[c] = list
+		}
+	}
+	if list, ok := areas[legacyAreaTitle]; ok {
+		ch[ChannelLow] = list
+	}
+	if list, ok := areas[legacyAreaDictation]; ok {
+		ch[ChannelMid] = list
+		for i, e := range list {
+			e.ID = "aufwand-hoch-" + strconv.Itoa(i+1)
+			ch[ChannelHigh] = append(ch[ChannelHigh], e)
+		}
+	}
+	for _, e := range areas[legacyAreaMail] {
+		used := slices.ContainsFunc(ch[ChannelLow], func(x AIEntry) bool { return x.Access == e.Access })
+		if used {
+			log.Printf("KI: Mail-Eintrag %s entfällt (Zugang steht schon in „Aufwand niedrig“)", e.ID)
+			continue
+		}
+		e.Off = true
+		ch[ChannelLow] = append(ch[ChannelLow], e)
+		log.Printf("KI: Mail-Eintrag %s inaktiv nach „Aufwand niedrig“ übernommen – bei Bedarf dort aktivieren", e.ID)
+	}
+	return ch
+}
+
+// deriveAI: Zugänge und Channels aus den Einzel-Einstellungen bis 4.3 (OPENAI_API_KEY, TITLE_PROVIDER, …);
+// baut erst die früheren Bereiche und bildet sie dann auf die Channels ab.
 func deriveAI(str func(k, def string) string) AI {
-	ai := AI{Areas: map[string][]AIEntry{}}
+	ai := AI{}
+	areas := map[string][]AIEntry{}
 	on := func(k, def string) bool { return str(k, def) == "aktiv" }
 	if key := str("OPENAI_API_KEY", ""); key != "" && on("OPENAI_ENABLED", "aktiv") {
 		ai.Accesses = append(ai.Accesses, AIAccess{ID: "openai", Name: "OpenAI", Kind: "openai", URL: strings.TrimRight(str("OPENAI_BASE_URL", "https://api.openai.com/v1"), "/"), Key: key})
@@ -201,27 +241,27 @@ func deriveAI(str func(k, def string) string) AI {
 		if a == nil && access != EntryWhisper && access != EntryPebble {
 			return
 		}
-		e.ID, e.Access = area+"-"+strconv.Itoa(len(ai.Areas[area])+1), access
+		e.ID, e.Access = area+"-"+strconv.Itoa(len(areas[area])+1), access
 		if a == nil || !a.Cloud() {
 			e.PriceIn, e.PriceOut, e.PriceMinute, e.PriceSearch, e.PriceImage = nil, nil, nil, nil, nil
 		}
-		ai.Areas[area] = append(ai.Areas[area], e)
+		areas[area] = append(areas[area], e)
 	}
 	cloud := AIEntry{Model: str("OPENAI_TRANSCRIBE_MODEL", "gpt-4o-transcribe"), PriceMinute: price("PRICE_TRANSCRIBE_PER_MIN")}
 	provider := str("TRANSCRIBE_PROVIDER", "openai")
 	switch str("TRANSCRIPTION", "openai") {
 	case "pebble":
-		add(AreaTranscribe, EntryPebble, AIEntry{})
-		add(AreaTranscribe, provider, cloud)
+		add(ChannelTranscribe, EntryPebble, AIEntry{})
+		add(ChannelTranscribe, provider, cloud)
 	case "lokal":
-		add(AreaTranscribe, EntryWhisper, AIEntry{})
+		add(ChannelTranscribe, EntryWhisper, AIEntry{})
 	case "lokal-openai":
-		add(AreaTranscribe, EntryWhisper, AIEntry{})
-		add(AreaTranscribe, provider, cloud)
+		add(ChannelTranscribe, EntryWhisper, AIEntry{})
+		add(ChannelTranscribe, provider, cloud)
 	default:
-		add(AreaTranscribe, provider, cloud)
+		add(ChannelTranscribe, provider, cloud)
 	}
-	add(AreaTitle, str("TITLE_PROVIDER", "openai"), AIEntry{Model: str("OPENAI_TITLE_MODEL", ""), PriceIn: price("PRICE_TITLE_INPUT_PER_MTOK"), PriceOut: price("PRICE_TITLE_OUTPUT_PER_MTOK")})
+	add(legacyAreaTitle, str("TITLE_PROVIDER", "openai"), AIEntry{Model: str("OPENAI_TITLE_MODEL", ""), PriceIn: price("PRICE_TITLE_INPUT_PER_MTOK"), PriceOut: price("PRICE_TITLE_OUTPUT_PER_MTOK")})
 	dictIn, dictOut := price("PRICE_DICTATION_INPUT_PER_MTOK"), price("PRICE_DICTATION_OUTPUT_PER_MTOK")
 	if dictIn == nil && dictOut == nil {
 		dictIn, dictOut = price("PRICE_PLAN_INPUT_PER_MTOK"), price("PRICE_PLAN_OUTPUT_PER_MTOK")
@@ -247,16 +287,17 @@ func deriveAI(str func(k, def string) string) AI {
 		return e
 	}
 	dictation := str("DICTATION_PROVIDER", "openai")
-	add(AreaDictation, dictation, withSearch(AIEntry{Model: str("OPENAI_DICTATION_MODEL", str("OPENAI_PLAN_MODEL", "")), PriceIn: dictIn, PriceOut: dictOut}, dictation))
+	add(legacyAreaDictation, dictation, withSearch(AIEntry{Model: str("OPENAI_DICTATION_MODEL", str("OPENAI_PLAN_MODEL", "")), PriceIn: dictIn, PriceOut: dictOut}, dictation))
 	research := str("RESEARCH_PROVIDER", "openai")
-	add(AreaResearch, research, withSearch(AIEntry{Model: str("OPENAI_PLAN_MODEL", ""), PriceIn: price("PRICE_PLAN_INPUT_PER_MTOK"), PriceOut: price("PRICE_PLAN_OUTPUT_PER_MTOK")}, research))
+	add(ChannelResearch, research, withSearch(AIEntry{Model: str("OPENAI_PLAN_MODEL", ""), PriceIn: price("PRICE_PLAN_INPUT_PER_MTOK"), PriceOut: price("PRICE_PLAN_OUTPUT_PER_MTOK")}, research))
 	if on("IMAGES_GENERATE", "aktiv") {
-		add(AreaImage, "openai", AIEntry{Model: str("OPENAI_IMAGE_MODEL", "gpt-image-1-mini"), PriceImage: price("PRICE_IMAGE_PER_PICTURE")})
+		add(ChannelImage, "openai", AIEntry{Model: str("OPENAI_IMAGE_MODEL", "gpt-image-1-mini"), PriceImage: price("PRICE_IMAGE_PER_PICTURE")})
 	}
+	ai.Channels = channelsFromAreas(areas)
 	return ai
 }
 
-// checkAI prüft Zugänge und Bereiche: eindeutige Namen, passende Art je Bereich, Preise bei Cloud-Anbietern.
+// check prüft Zugänge, Channels und Prompt-Zuordnung: eindeutige Namen, passende Art je Channel, Preise bei Cloud-Anbietern.
 func (a *AI) check() (errs []string) {
 	ids, names := map[string]bool{}, map[string]bool{}
 	for _, x := range a.Accesses {
@@ -282,20 +323,29 @@ func (a *AI) check() (errs []string) {
 		}
 		ids[x.ID], names[strings.ToLower(name)] = true, true
 	}
+	for id, c := range a.Prompts {
+		p := PromptByID(id)
+		switch {
+		case p == nil:
+			errs = append(errs, i18n.Tf("Prompt-Zuordnung: unbekannter Prompt „%s“", id))
+		case !slices.Contains(p.AllowedChannels(), c):
+			errs = append(errs, i18n.Tf("Prompt „%s“: Channel „%s“ ist für ihn nicht zulässig", i18n.T(p.Title), c))
+		}
+	}
 	entryIDs := map[string]bool{}
-	for area, list := range a.Areas {
-		if !slices.Contains(AIAreas, area) {
-			errs = append(errs, i18n.Tf("Unbekannter KI-Bereich „%s“", area))
+	for area, list := range a.Channels {
+		if !slices.Contains(AIChannels, area) {
+			errs = append(errs, i18n.Tf("Unbekannter KI-Channel „%s“", area))
 			continue
 		}
 		active, seen := 0, map[string]bool{}
 		for i, e := range list {
-			label := i18n.Tf("%s, Eintrag %d", i18n.T(areaLabel[area]), i+1)
+			label := i18n.Tf("%s, Eintrag %d", i18n.T(channelLabel[area]), i+1)
 			if !e.Off {
 				active++
 			}
 			if seen[e.Access] {
-				errs = append(errs, label+i18n.T(": Zugang steht doppelt in diesem Bereich"))
+				errs = append(errs, label+i18n.T(": Zugang steht doppelt in diesem Channel"))
 			}
 			seen[e.Access] = true
 			if !aiIDRe.MatchString(e.ID) || entryIDs[e.ID] {
@@ -307,10 +357,10 @@ func (a *AI) check() (errs []string) {
 			if acc != nil {
 				kind = acc.Kind
 			}
-			fits := (acc == nil && area == AreaTranscribe && (e.Access == EntryWhisper || e.Access == EntryPebble)) ||
-				(acc != nil && acc.Type() != nil && slices.Contains(acc.Type().Areas, area))
+			fits := (acc == nil && area == ChannelTranscribe && (e.Access == EntryWhisper || e.Access == EntryPebble)) ||
+				(acc != nil && acc.Type() != nil && slices.Contains(acc.Type().Channels, area))
 			if !fits {
-				errs = append(errs, label+i18n.T(": Zugang fehlt oder passt nicht zu diesem Bereich"))
+				errs = append(errs, label+i18n.T(": Zugang fehlt oder passt nicht zu diesem Channel"))
 				continue
 			}
 			if kind == EntryPebble && !e.Off && active > 1 {
@@ -342,20 +392,20 @@ func (a *AI) check() (errs []string) {
 				}
 			}
 			// Preise nötig bei Cloud-Anbietern, außer sie sind freiwillig (Kosten meldet der Anbieter oder bleiben offen).
-			cloud := acc != nil && acc.Cloud() && !acc.Type().PricesOptional
+			cloud := acc != nil && acc.Cloud() && !acc.Type().PricesOptional && !acc.Type().FixedPrices()
 			switch {
 			case !cloud:
-			case area == AreaTranscribe && e.PriceMinute == nil:
+			case area == ChannelTranscribe && e.PriceMinute == nil:
 				errs = append(errs, label+i18n.T(": Preis je Minute fehlt"))
-			case area == AreaImage && e.PriceImage == nil:
+			case area == ChannelImage && e.PriceImage == nil:
 				errs = append(errs, label+i18n.T(": Preis je Bild fehlt"))
-			case area != AreaTranscribe && area != AreaImage && (e.PriceIn == nil || e.PriceOut == nil):
+			case area != ChannelTranscribe && area != ChannelImage && (e.PriceIn == nil || e.PriceOut == nil):
 				errs = append(errs, label+i18n.T(": Preise für Eingabe und Ausgabe fehlen"))
 			}
 			for _, s := range e.Search {
 				switch {
-				case area != AreaResearch && area != AreaDictation:
-					errs = append(errs, label+i18n.T(": Websuche gibt es nur bei Auswertung und Webrecherche"))
+				case !slices.Contains(textChannels, area):
+					errs = append(errs, label+i18n.T(": Websuche gibt es nur bei Text-Channels"))
 				case s == "anbieter" && (acc == nil || acc.Type() == nil || !acc.Type().Search):
 					errs = append(errs, label+i18n.T(": ein lokales Modell sucht nicht selbst im Web – SearXNG wählen oder ohne Websuche"))
 				case s == "anbieter" && e.PriceSearch == nil && cloud:
@@ -368,10 +418,6 @@ func (a *AI) check() (errs []string) {
 	}
 	return errs
 }
-
-// areaLabel: Name eines Bereichs in Meldungen.
-var areaLabel = map[string]string{AreaTranscribe: "Transkription", AreaTitle: "Kurztitel", AreaDictation: "Auswertung & Sortierung",
-	AreaResearch: "Webrecherche", AreaImage: "Bilder", AreaDecision: "Entscheidung", AreaMail: "E-Mail lesen"}
 
 // normalize: Lokale Einträge und Sondereinträge tragen keine Preise und kein Limit.
 func (a *AI) normalize() {
@@ -390,7 +436,7 @@ func (a *AI) normalize() {
 			x.Key = ""
 		}
 	}
-	for area, list := range a.Areas {
+	for area, list := range a.Channels {
 		for i := range list {
 			e := &list[i]
 			e.Model = strings.TrimSpace(e.Model)
@@ -401,20 +447,10 @@ func (a *AI) normalize() {
 					log.Printf("KI: Modell %s (%s) nicht mehr in der Auswahl – ersetzt durch %s", e.Model, area, def.ID)
 				}
 				e.Model = def.ID
-				// Katalog ohne Preise (freiwillige Preise): nichts eintragen – 0 hieße „kostenlos“ statt „unbekannt“.
-				set := func(dst **float64, v float64) {
-					if v > 0 || !acc.Type().PricesOptional {
-						*dst = &v
-					}
-				}
-				if area == AreaTranscribe {
-					set(&e.PriceMinute, def.PriceMinute)
-				} else if area == AreaImage {
-					set(&e.PriceImage, def.PriceImage)
-				} else {
-					set(&e.PriceIn, def.PriceIn)
-					set(&e.PriceOut, def.PriceOut)
-				}
+			}
+			// Feste Preise (Preisliste des Anbieters): nichts je Eintrag speichern, der Router liest die Liste.
+			if acc := a.Access(e.Access); acc != nil && acc.Type() != nil && acc.Type().FixedPrices() {
+				e.PriceIn, e.PriceOut, e.PriceMinute, e.PriceSearch, e.PriceImage = nil, nil, nil, nil, nil
 			}
 			if acc := a.Access(e.Access); acc == nil || !acc.Cloud() {
 				e.PriceIn, e.PriceOut, e.PriceMinute, e.PriceSearch, e.PriceImage, e.LimitMonth = nil, nil, nil, nil, nil, 0
@@ -422,20 +458,20 @@ func (a *AI) normalize() {
 			if !slices.Contains(e.Search, "anbieter") {
 				e.PriceSearch = nil
 			}
-			if !slices.Contains([]string{"none", "low", "medium", "high"}, e.Effort) || area == AreaTranscribe || area == AreaImage {
+			if !slices.Contains([]string{"none", "low", "medium", "high"}, e.Effort) || area == ChannelTranscribe || area == ChannelImage {
 				e.Effort = ""
 			}
 		}
-		a.Areas[area] = list
+		a.Channels[area] = list
 	}
 }
 
-// entryHasPrices: Eintrag trägt die Preise, die sein Bereich zum Rechnen braucht.
+// entryHasPrices: Eintrag trägt die Preise, die sein Channel zum Rechnen braucht.
 func entryHasPrices(area string, e AIEntry) bool {
 	switch area {
-	case AreaTranscribe:
+	case ChannelTranscribe:
 		return e.PriceMinute != nil
-	case AreaImage:
+	case ChannelImage:
 		return e.PriceImage != nil
 	}
 	return e.PriceIn != nil && e.PriceOut != nil

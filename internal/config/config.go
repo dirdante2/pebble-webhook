@@ -40,7 +40,7 @@ type Config struct {
 
 	WhisperModel         string // Modell der lokalen Transkription (whisper.Models)
 	WhisperKeepMinutes   int    // Modell so lange nach der letzten Aufnahme im RAM halten; 0 = dauerhaft
-	AI                   AI     // Zugänge und je Bereich die Reihenfolge der Anbieter (KI_ZUGAENGE, KI_BEREICHE)
+	AI                   AI     // Zugänge, Channels und Prompt-Zuordnung (KI_ZUGAENGE, KI_CHANNELS, KI_PROMPT_CHANNELS)
 	ImagesEnabled        bool   // KI darf Bilder erzeugen (Bereich Bilder hat Einträge)
 	PlanReasoningEffort  string
 	YouTubeKey           string // YouTube Data API v3 (Trailer); leer = Suche über die KI-Websuche
@@ -95,6 +95,10 @@ type Config struct {
 
 	Notify    map[string]bool // Benachrichtigungs-Kanal (NotifyUpdates …) → an
 	Telemetry bool            // anonyme Statistik senden (persönlich)
+
+	// Ausgeschaltete Zusatzfunktionen (Nullwert = an): Sendungen und E-Mail-Eingang, Aktionen mit Agent.
+	ShipmentsOff bool // FeatureShipments
+	ActionsOff   bool // FeatureActions
 }
 
 // LoadFile setzt Variablen aus einer KEY=VALUE-Datei, ohne vorhandene zu überschreiben.
@@ -316,6 +320,8 @@ func FromValues(boot Bootstrap, lookup func(string) string) (*Config, error) {
 		c.UpdateRepo = ""
 	}
 	c.Telemetry = lookup(Telemetry) != "inaktiv"
+	c.ShipmentsOff = lookup(FeatureShipments) == "inaktiv"
+	c.ActionsOff = lookup(FeatureActions) == "inaktiv"
 	c.Notify = map[string]bool{}
 	for _, k := range NotifyChannels {
 		c.Notify[k] = lookup(k) != "inaktiv"
@@ -324,7 +330,7 @@ func FromValues(boot Bootstrap, lookup func(string) string) (*Config, error) {
 	errs = append(errs, aiErrs...)
 	ai.normalize()
 	errs = append(errs, ai.check()...)
-	c.AI, c.ImagesEnabled = ai, len(ai.Active(AreaImage)) > 0
+	c.AI, c.ImagesEnabled = ai, len(ai.Active(ChannelImage)) > 0
 	if _, ok := whisper.ByID(c.WhisperModel); !ok {
 		errs = append(errs, i18n.T("WHISPER_MODEL ist kein bekanntes Modell"))
 	}

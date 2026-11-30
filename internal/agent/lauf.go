@@ -21,6 +21,8 @@ const systemPrompt = `Du bist der Server-Agent des Nutzers. Aufträge kommen aus
 - Führe den Auftrag selbstständig aus. Ist er unklar oder zu gefährlich, tu nichts Wirksames und sag knapp, was fehlt.
 - Werkzeuge mit Wirkung (Neustarts, Updates, Schreiben, Löschen) gibt der Nutzer vor der Ausführung einzeln frei. Lehnt er ab, versuch es nicht auf anderem Weg, sondern melde es.
 - Fasse wirksame Schritte zu wenigen Befehlen zusammen, damit der Nutzer nicht viele Freigaben braucht.
+- Nenne Ziele in wirksamen Werkzeugaufrufen so, wie der Nutzer sie nennt (Name statt nur ID, wenn das Werkzeug Namen annimmt): Schritte, die erkennbar genau dem Auftrag entsprechen, laufen ohne Freigabe.
+- Beschreibe jeden Bash-Befehl im Feld description mit einem kurzen deutschen Satz, den auch ein Laie versteht (was und wo, ohne Befehlssyntax).
 - Am Ende: extrem knappe Zusammenfassung auf Deutsch (was getan, Ergebnis, offene Punkte), Grammatik zugunsten der Kürze.`
 
 const (
@@ -96,6 +98,9 @@ func (a *Agent) claude(ctx context.Context, t task) (result, error) {
 		"matcher": "*", "hooks": []any{map[string]any{"type": "command", "command": shellQuote(exe) + " agent-hook", "timeout": hookTimeout}}}}}})
 	// Nur eigene Einstellungen: Hooks und Rechte der normalen Claude-Sitzungen gelten hier nicht.
 	prompt := systemPrompt
+	if t.Lang == "en" {
+		prompt += "\n- Sprache: Der Nutzer liest Englisch. Bash-description und Zusammenfassung auf Englisch statt Deutsch."
+	}
 	env := strings.TrimSpace(a.cfg.Context)
 	if t.Settings != nil && strings.TrimSpace(t.Settings.Context) != "" {
 		env = strings.TrimSpace(env + "\n" + t.Settings.Context)
@@ -103,8 +108,12 @@ func (a *Agent) claude(ctx context.Context, t task) (result, error) {
 	if env != "" {
 		prompt += "\n\nUmgebung:\n" + env
 	}
-	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--setting-sources", "local",
-		"--settings", string(settings), "--append-system-prompt", prompt, "--strict-mcp-config"}
+	args := []string{"-p", "--output-format", "stream-json", "--verbose",
+		"--settings", string(settings), "--append-system-prompt", prompt}
+	if !a.cfg.FullSession {
+		// eigen: nur eigene Einstellungen und MCP-Datei; volle Sitzung: wie `claude` des Kontos (MCP, CLAUDE.md, Hooks)
+		args = append(args, "--setting-sources", "local", "--strict-mcp-config")
+	}
 	if a.cfg.MCP != "" {
 		args = append(args, "--mcp-config", a.cfg.MCP)
 	}
@@ -145,6 +154,7 @@ func (a *Agent) claude(ctx context.Context, t task) (result, error) {
 	var res result
 	var final *streamResult
 	tools := map[string]string{} // tool_use_id → Name
+	sessionPosted := false
 	sc := bufio.NewScanner(out)
 	sc.Buffer(make([]byte, 256*1024), 16<<20)
 	for sc.Scan() {
@@ -153,6 +163,11 @@ func (a *Agent) claude(ctx context.Context, t task) (result, error) {
 			continue
 		}
 		switch m.Type {
+		case "system":
+			if m.Subtype == "init" && m.SessionID != "" && !sessionPosted {
+				sessionPosted = true
+				a.post(t.ID, "text", fmt.Sprintf("Sitzung %s – weiterführen: cd %s && claude --resume %s", m.SessionID, shellQuote(a.cfg.Dir), m.SessionID), 0, "")
+			}
 		case "assistant":
 			for _, c := range m.Message.Content {
 				switch c.Type {
@@ -204,12 +219,13 @@ func (a *Agent) claude(ctx context.Context, t task) (result, error) {
 }
 
 type streamMsg struct {
-	Type    string  `json:"type"`
-	Subtype string  `json:"subtype"`
-	IsError bool    `json:"is_error"`
-	Result  string  `json:"result"`
-	Cost    float64 `json:"total_cost_usd"`
-	Message struct {
+	Type      string  `json:"type"`
+	Subtype   string  `json:"subtype"`
+	IsError   bool    `json:"is_error"`
+	Result    string  `json:"result"`
+	Cost      float64 `json:"total_cost_usd"`
+	SessionID string  `json:"session_id"`
+	Message   struct {
 		Content []streamContent `json:"content"`
 	} `json:"message"`
 }

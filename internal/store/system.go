@@ -124,6 +124,18 @@ func OpenSystem(path string) (*System, error) {
 		db.Close()
 		return nil, fmt.Errorf("system.db ai_requests: %w", err)
 	}
+	// Channel, Prompt-Kennung und Entscheidungsantwort (ab 4.11): bei Bestand nachziehen, ältere Versionen stören
+	// die Spalten nicht (INSERT nennt seine Spalten). area/purpose bleiben nur für Altzeilen gefüllt.
+	for _, col := range []string{"channel", "prompt", "answer"} {
+		var n int
+		db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('ai_requests') WHERE name = ?`, col).Scan(&n)
+		if n == 0 {
+			if _, err := db.Exec(`ALTER TABLE ai_requests ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("system.db ai_requests %s: %w", col, err)
+			}
+		}
+	}
 	s := &System{DB: db}
 	if err := s.carryOverSpent(); err != nil {
 		db.Close()
@@ -161,7 +173,10 @@ CREATE TABLE IF NOT EXISTS ai_requests (
   seconds REAL,
   images INTEGER NOT NULL DEFAULT 0,
   cost_usd REAL,
-  ref TEXT NOT NULL DEFAULT ''
+  ref TEXT NOT NULL DEFAULT '',
+  channel TEXT NOT NULL DEFAULT '',
+  prompt TEXT NOT NULL DEFAULT '',
+  answer TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ai_requests_entry ON ai_requests(entry_id, at);
 CREATE INDEX IF NOT EXISTS ai_requests_ref ON ai_requests(ref);
@@ -231,47 +246,62 @@ func (s *System) Spent(id string) float64 {
 	return v.Float64
 }
 
-// Record hält eine Anfrage fest.
+// Record hält eine Anfrage fest (area/purpose bleiben leer – sie gehören zu Altzeilen bis 4.10).
 func (s *System) Record(u openai.Usage) {
 	if _, err := s.DB.Exec(`INSERT INTO ai_requests (at, user_id, area, purpose, entry_id, provider, model, tokens_in, tokens_out,
-		searches, seconds, images, cost_usd, ref) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		Now(), u.UserID, u.Area, u.Purpose, u.EntryID, u.Provider, u.Model, u.TokensIn, u.TokensOut, u.Searches, u.Seconds, u.Images, u.Cost, u.Ref); err != nil {
+		searches, seconds, images, cost_usd, ref, channel, prompt, answer) VALUES (?,?,'','',?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		Now(), u.UserID, u.EntryID, u.Provider, u.Model, u.TokensIn, u.TokensOut, u.Searches, u.Seconds, u.Images, u.Cost, u.Ref,
+		u.Channel, u.Prompt, u.Answer); err != nil {
 		log.Printf("KI-Anfrage nicht festgehalten (%s): %v", u.EntryID, err)
 	}
 }
 
-// AIUsage: Summe der Anfragen einer Gruppe (Bereich, Zweck, Anbieter, Modell). Tokens nil = bei keiner Anfrage bekannt.
-type AIUsage struct {
-	Area, Purpose, EntryID, Provider, Model string
-	Requests                                int
-	TokensIn, TokensOut                     *int64
-	Searches                                int64
-	Seconds                                 *float64
-	Images                                  int64
-	Cost                                    *float64
+// AIRequest: eine Zeile des Protokolls. Channel/Prompt sind bei Altzeilen (bis 4.10) aus area/purpose übernommen;
+// die Abbildung alter Bereiche auf Channels macht die App (config.LegacyAreaChannel). Tokens nil = nicht bekannt.
+type AIRequest struct {
+	ID                  int64
+	At                  int64
+	UserID              int64
+	Channel, Prompt     string // Prompt: Kennung der Registry; Altzeilen: früherer Zweck (purpose)
+	Legacy              bool   // Altzeile ohne Channel/Prompt-Spalten (Channel trägt den früheren Bereich)
+	EntryID             string
+	Provider, Model     string
+	TokensIn, TokensOut *int
+	Searches            int
+	Seconds             *float64
+	Images              int
+	Cost                *float64
+	Answer              string // Entscheidungsanfragen: kompaktes JSON der Antworten
+	Ref                 string
 }
 
-func (s *System) aiUsage(where string, args ...any) ([]AIUsage, error) {
-	rows, err := s.DB.Query(`SELECT area, purpose, entry_id, provider, model, COUNT(*), SUM(tokens_in), SUM(tokens_out), SUM(searches),
-		SUM(seconds), SUM(images), SUM(cost_usd) FROM ai_requests WHERE `+where+`
-		GROUP BY area, purpose, entry_id, provider, model ORDER BY MIN(id)`, args...)
+func (s *System) aiRequests(where string, args ...any) ([]AIRequest, error) {
+	rows, err := s.DB.Query(`SELECT id, at, user_id, channel, prompt, area, purpose, entry_id, provider, model,
+		tokens_in, tokens_out, searches, seconds, images, cost_usd, answer, ref FROM ai_requests WHERE `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []AIUsage
+	var out []AIRequest
 	for rows.Next() {
-		var u AIUsage
+		var u AIRequest
+		var area, purpose string
 		var in, o sql.NullInt64
 		var sec, cost sql.NullFloat64
-		if err := rows.Scan(&u.Area, &u.Purpose, &u.EntryID, &u.Provider, &u.Model, &u.Requests, &in, &o, &u.Searches, &sec, &u.Images, &cost); err != nil {
+		if err := rows.Scan(&u.ID, &u.At, &u.UserID, &u.Channel, &u.Prompt, &area, &purpose, &u.EntryID, &u.Provider, &u.Model,
+			&in, &o, &u.Searches, &sec, &u.Images, &cost, &u.Answer, &u.Ref); err != nil {
 			return nil, err
 		}
+		if u.Channel == "" && u.Prompt == "" {
+			u.Channel, u.Prompt, u.Legacy = area, purpose, true
+		}
 		if in.Valid {
-			u.TokensIn = &in.Int64
+			v := int(in.Int64)
+			u.TokensIn = &v
 		}
 		if o.Valid {
-			u.TokensOut = &o.Int64
+			v := int(o.Int64)
+			u.TokensOut = &v
 		}
 		if sec.Valid {
 			u.Seconds = &sec.Float64
@@ -284,17 +314,31 @@ func (s *System) aiUsage(where string, args ...any) ([]AIUsage, error) {
 	return out, rows.Err()
 }
 
-// AIUsageByRef: Anfragen eines Auftrags (Notiz, Planungsrunde), in der Reihenfolge ihres ersten Auftretens.
-func (s *System) AIUsageByRef(userID int64, ref string) ([]AIUsage, error) {
-	return s.aiUsage(`user_id = ? AND ref = ?`, userID, ref)
+// AIRequestsByRef: die einzelnen Anfragen eines Auftrags (Notiz, Planungsrunde), älteste zuerst.
+func (s *System) AIRequestsByRef(userID int64, ref string) ([]AIRequest, error) {
+	return s.aiRequests(`user_id = ? AND ref = ?`, userID, ref)
 }
 
-// AIUsageSince: alle Anfragen eines Nutzers seit since (ms); userID 0 = alle Nutzer.
-func (s *System) AIUsageSince(userID, since int64) ([]AIUsage, error) {
-	if userID == 0 {
-		return s.aiUsage(`at >= ?`, since)
+// AIRequestsByRefs: die Anfragen mehrerer Aufträge (Planung: alle Runden), älteste zuerst.
+func (s *System) AIRequestsByRefs(userID int64, refs []string) ([]AIRequest, error) {
+	if len(refs) == 0 {
+		return nil, nil
 	}
-	return s.aiUsage(`user_id = ? AND at >= ?`, userID, since)
+	args := []any{userID}
+	marks := make([]string, len(refs))
+	for i, r := range refs {
+		marks[i], args = "?", append(args, r)
+	}
+	return s.aiRequests(`user_id = ? AND ref IN (`+strings.Join(marks, ",")+`)`, args...)
+}
+
+// AIRequestsSince: alle Anfragen eines Nutzers seit since (ms); userID 0 = alle Nutzer. Die Kostenauswertung
+// gruppiert daraus je Channel, Prompt und Modell.
+func (s *System) AIRequestsSince(userID, since int64) ([]AIRequest, error) {
+	if userID == 0 {
+		return s.aiRequests(`at >= ?`, since)
+	}
+	return s.aiRequests(`user_id = ? AND at >= ?`, userID, since)
 }
 
 // --- Nutzer ---

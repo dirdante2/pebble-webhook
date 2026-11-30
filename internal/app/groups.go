@@ -227,15 +227,18 @@ func (a *App) sortPlanning(ctx context.Context, p *store.Planning) error {
 			}
 		}
 	}
+	if rounds, err := a.DB.Rounds(p.ID); err == nil && len(rounds) > 0 {
+		ctx = openai.WithTag(ctx, openai.Tag{Ref: rounds[len(rounds)-1].ID})
+	}
 	// Entscheidungsmodell zuerst: wählt es sicher eine vorhandene Liste, entfällt die KI-Anfrage.
 	state := fmt.Sprintf("Titel: %s\nVorhaben: %s\nGesagt: %s\nEckdaten: %s", p.Title, plan.Vorhaben, plan.Notiz, strings.Join(facts, "; "))
-	list, dcost := a.decideList(ctx, "Planung "+p.ID, "diese abgeschlossene Planung (ein Vorhaben, eine Idee oder Aufgabe)", state)
+	list, dcost := a.decideList(ctx, "Planung "+p.ID, "einsortieren_entscheidung", "diese abgeschlossene Planung (ein Vorhaben, eine Idee oder Aufgabe)", state)
 	addAux(dcost)
 	if list != nil {
 		return a.placePlanning(p, plan, list)
 	}
 	res, err := a.respond(ctx, openai.Request{
-		Area: openai.AreaDictation, Instructions: planSortInstructions, SchemaName: "einsortieren", Schema: planSortSchema,
+		Prompt: "planung_einsortieren", Instructions: planSortInstructions, SchemaName: "einsortieren", Schema: planSortSchema,
 		MaxOutputTokens: 1000, ReasoningEffort: a.Cfg.PlanReasoningEffort,
 		Input: fmt.Sprintf("%s\n%s\nPlanung #%d:\nTitel: %s\nVorhaben: %s\nGesagt: %s\nEckdaten: %s",
 			hint, a.memoryHint(), p.Nr, p.Title, plan.Vorhaben, plan.Notiz, strings.Join(facts, "; ")),
@@ -404,7 +407,7 @@ func (a *App) describe(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	res, err := a.respond(ctx, openai.Request{
-		Area: openai.AreaTitle, Instructions: describeInstructions, SchemaName: "beschreibungen", Schema: describeSchema,
+		Prompt: "beschreibungen", Instructions: describeInstructions, SchemaName: "beschreibungen", Schema: describeSchema,
 		MaxOutputTokens: 400 * len(due), Input: in.String(),
 	})
 	if err != nil {
@@ -656,8 +659,9 @@ func (a *App) BackfillNoteLists(ctx context.Context) (checked, sorted int, cost 
 		if d != nil {
 			notiz = d.Notiz
 		}
+		ctx := openai.WithTag(ctx, openai.Tag{Ref: j.ID})
 		// Entscheidungsmodell zuerst: wählt es sicher eine vorhandene Liste, entfällt die KI-Anfrage.
-		decided, dcost := a.decideList(ctx, fmt.Sprintf("Notiz #%d", j.Nr), "diese Notiz",
+		decided, dcost := a.decideList(ctx, fmt.Sprintf("Notiz #%d", j.Nr), "nachtrag_entscheidung", "diese Notiz",
 			fmt.Sprintf("Titel: %s\nText: %s\nWortlaut: %s", shortTitle(j.Title), notiz, j.Transcript))
 		if dcost != nil {
 			cost += *dcost
@@ -668,7 +672,7 @@ func (a *App) BackfillNoteLists(ctx context.Context) (checked, sorted int, cost 
 				return checked, sorted, cost, err
 			}
 			res, err := a.respond(ctx, openai.Request{
-				Area: openai.AreaDictation, Instructions: noteSortInstructions, SchemaName: "einsortieren", Schema: planSortSchema,
+				Prompt: "nachtrag_einsortieren", Instructions: noteSortInstructions, SchemaName: "einsortieren", Schema: planSortSchema,
 				MaxOutputTokens: 1000, ReasoningEffort: a.Cfg.PlanReasoningEffort,
 				Input: fmt.Sprintf("%s\n%s\nNotiz #%d:\nTitel: %s\nText: %s\nWortlaut: %s",
 					hint, a.memoryHint(), j.Nr, shortTitle(j.Title), notiz, j.Transcript),

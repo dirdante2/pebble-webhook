@@ -131,6 +131,15 @@ func (a *App) process(ctx context.Context, j *store.Job) {
 		}
 		a.changed(j.ID)
 	}
+	if a.dropAbsorbedWebhookJob(j) {
+		return
+	}
+	if a.isAdMail(j) {
+		if err := a.dropAdMail(j); err != nil {
+			logf("Mail %s: Werbung entfernen: %v", j.ID, err)
+		}
+		return
+	}
 	a.notifyDone(j)
 }
 
@@ -164,6 +173,13 @@ func (a *App) step(ctx context.Context, j *store.Job) error {
 			// Mail: Vorstufen (auslesen, prüfen); gefährlich → angehalten bis zur Freigabe. Danach nach der Einordnung
 			// des Entscheidungsmodells: sicher Notiz → gleich die Notiz-Auswertung, sonst erst auf Sendung prüfen.
 			handled := false
+			if isWebhookShipmentJob(j) {
+				// Sendungs-Ereignis eines Webhooks, das nicht sicher zuzuordnen war: die KI ordnet zu.
+				if err := a.webhookAssignJob(ctx, j); err != nil {
+					return err
+				}
+				handled = true
+			}
 			if j.Source == "mail" {
 				held, err := a.prepareMail(ctx, j)
 				if err != nil {
@@ -171,6 +187,10 @@ func (a *App) step(ctx context.Context, j *store.Job) error {
 				}
 				if held {
 					j.State = store.StateProcessed
+					return nil
+				}
+				if a.isAdMail(j) {
+					j.State = store.StateDone // process entfernt den Eintrag danach (dropAdMail)
 					return nil
 				}
 				if mc := parseDictation(j.Result).Mail; !(mc.Art == "notiz" && mc.ArtSicher >= a.Cfg.DecisionMinConf) {

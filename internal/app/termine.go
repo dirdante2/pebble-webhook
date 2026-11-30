@@ -241,8 +241,9 @@ func (a *App) BackfillAppointments(ctx context.Context, days int) (checked, foun
 			continue
 		}
 		checked++
+		ctx := openai.WithTag(ctx, openai.Tag{Ref: j.ID})
 		res, err := a.respond(ctx, openai.Request{
-			Area: openai.AreaTitle, Instructions: backfillInstructions, MaxOutputTokens: 400,
+			Prompt: "termin_nachtrag", Instructions: backfillInstructions, MaxOutputTokens: 400,
 			SchemaName: "termin", Schema: backfillSchema,
 			Input: appointmentHint(j.RecordedAt) + "\n\nNotiz:\n" + j.Transcript,
 		})

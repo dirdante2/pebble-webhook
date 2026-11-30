@@ -202,7 +202,10 @@ func (a *App) handleCounters(w http.ResponseWriter, r *http.Request) {
 		"version": strings.Fields(a.Version + " ")[0], "kanal": a.installedChannel(), "joplin": a.Cfg.JoplinEnabled, "audio_unbekannt": len(a.orphans()),
 		"version_bestaetigt": a.confirmedVersion(), "ring": a.ringSummary(), "spenden": a.donateURL(), "alte_adressen": a.legacyHitsFor(), "pebble_test": a.pendingPebbleTest()}
 	out["agent"] = a.agentReady()
-	out["agent_freigaben"], _ = a.DB.AgentOpenApprovals()
+	out["funktionen"] = featureView(a.Cfg)
+	if !a.Cfg.ActionsOff {
+		out["agent_freigaben"], _ = a.DB.AgentOpenApprovals()
+	}
 	if v := a.System.fullestStorage(); v != nil {
 		out["speicher_voll"] = v
 	}

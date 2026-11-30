@@ -143,6 +143,14 @@ var ErrNotFound = errors.New("nicht gefunden")
 type Store struct {
 	DB  *sql.DB
 	key []byte // Schlüssel der Datei (nil = Klartext); Snapshots werden gleich verschlüsselt
+
+	hiddenArts []string // Arten ausgeschalteter Funktionen: nicht im Verlauf, nicht in dessen Zählern
+}
+
+// HideArts blendet Einträge dieser Arten im Verlauf aus (ausgeschaltete Funktion; die Daten bleiben). Einmal vor
+// dem ersten Lesen setzen.
+func (s *Store) HideArts(arts ...string) {
+	s.hiddenArts = arts
 }
 
 type Job struct {
@@ -314,15 +322,16 @@ var SchemaVersion = len(migrations)
 // migrations: Eintrag i hebt die Datenbank eines Nutzers von Stand i auf i+1 und läuft samt neuem Stand in einer
 // Transaktion (scheitert er, bleibt die Datenbank auf Stand i). Eintrag 0 bleibt leer: Stand 1 ist migrateBase.
 var migrations = []func(tx *sql.Tx, uid int64) error{
-	nil,               // Stand 1: migrateBase (Endstand bis 2.x)
-	splitByUser,       // Stand 2 (3.0.0): Daten eines Nutzers – Anmeldung und Systemwerte liegen in system.db
-	itemFactsToNotes,  // Stand 3 (4.5.0): Eckdaten nur an der Notiz, Spalte list_items.facts fällt weg
-	shipmentsStep,     // Stand 4 (4.9.0): Sendungsverfolgung und Mail-Eingang (shipments, mails)
-	shipmentItemsStep, // Stand 5 (4.9.0): Listenpunkte je Artikel einer Sendung (list_items.shipment_id)
-	shipmentJobStep,   // Stand 6 (4.9.0): Sendung = Notiz (shipments.job_id), Folgemails angehängt (jobs.parent_id)
-	appointmentsStep,  // Stand 7 (4.9.0): Termine in appointments; Termin-Spalten verlassen jobs
-	jobArtStep,        // Stand 8 (4.9.0): feste Art je Notiz (jobs.art)
-	historyIndexStep,  // Stand 9 (4.9.0): Verlauf-Index deckt parent_id und art ab
+	nil,                 // Stand 1: migrateBase (Endstand bis 2.x)
+	splitByUser,         // Stand 2 (3.0.0): Daten eines Nutzers – Anmeldung und Systemwerte liegen in system.db
+	itemFactsToNotes,    // Stand 3 (4.5.0): Eckdaten nur an der Notiz, Spalte list_items.facts fällt weg
+	shipmentsStep,       // Stand 4 (4.9.0): Sendungsverfolgung und Mail-Eingang (shipments, mails)
+	shipmentItemsStep,   // Stand 5 (4.9.0): Listenpunkte je Artikel einer Sendung (list_items.shipment_id)
+	shipmentJobStep,     // Stand 6 (4.9.0): Sendung = Notiz (shipments.job_id), Folgemails angehängt (jobs.parent_id)
+	appointmentsStep,    // Stand 7 (4.9.0): Termine in appointments; Termin-Spalten verlassen jobs
+	jobArtStep,          // Stand 8 (4.9.0): feste Art je Notiz (jobs.art)
+	historyIndexStep,    // Stand 9 (4.9.0): Verlauf-Index deckt parent_id und art ab
+	shipmentAddressStep, // Stand 10 (4.11.0): Lieferadresse und Ablageort je Sendung (shipments.address, drop_place)
 }
 
 // userTables: Tabellen einer daten.db, alle mit Spalte user_id (= Besitzer der Datei).
@@ -822,7 +831,7 @@ type HistRef struct {
 // "ungelesen" = noch nicht aufgerufen (Zähler „neu“).
 // before/limit > 0 (nur HistoryRefs): jeder Teil liest höchstens limit Einträge vor before – über den Index in
 // Zeitfolge, statt den ganzen Bestand zu sammeln und zu sortieren.
-func historyQuery(kind string, tags []string, since int64, mode string, before int64, limit int) (string, []any) {
+func (s *Store) historyQuery(kind string, tags []string, since int64, mode string, before int64, limit int) (string, []any) {
 	var args []any
 	// Tags liegen als JSON-Liste in der Spalte; Tag-Namen enthalten nie Anführungs- oder LIKE-Zeichen.
 	var likes []any
@@ -835,6 +844,12 @@ func historyQuery(kind string, tags []string, since int64, mode string, before i
 	// Angehängte Notizen (Folgemails einer Sendung) stehen nur in ihrer Notiz.
 	q := `SELECT 'job' AS kind, id, received_at AS at FROM jobs WHERE deleted_at = 0 AND planning_id = '' AND parent_id = ''` + tagWhere
 	args = append(args, likes...)
+	if len(s.hiddenArts) > 0 {
+		q += ` AND art NOT IN (?` + strings.Repeat(`, ?`, len(s.hiddenArts)-1) + `)`
+		for _, art := range s.hiddenArts {
+			args = append(args, art)
+		}
+	}
 	switch kind {
 	case "diktat":
 		q += ` AND art = 'notiz'`
@@ -896,7 +911,7 @@ func (s *Store) HistoryRefs(kind string, tags []string, before int64, limit int,
 	if before <= 0 {
 		before = 1 << 62
 	}
-	q, args := historyQuery(kind, tags, since, mode, before, limit)
+	q, args := s.historyQuery(kind, tags, since, mode, before, limit)
 	args = append(args, before, limit)
 	rows, err := s.DB.Query(`SELECT kind, id, at FROM (`+q+`) WHERE at < ? ORDER BY at DESC LIMIT ?`, args...)
 	if err != nil {
@@ -961,26 +976,26 @@ func (s *Store) HistoryNeighbors(kind, id string) (older, newer *HistRef, err er
 		return best, rows.Err()
 	}
 	// Älter: über den Index die jüngsten Einträge bis zur eigenen Zeit (Gleichstand inklusive).
-	q, args := historyQuery("", nil, 0, "", c.At+1, 20)
+	q, args := s.historyQuery("", nil, 0, "", c.At+1, 20)
 	if older, err = pick(`SELECT kind, id, at FROM (`+q+`) ORDER BY at DESC LIMIT 20`, args, true); err != nil {
 		return nil, nil, err
 	}
 	// Neuer: alles ab der eigenen Zeit, die ältesten zuerst.
-	q, args = historyQuery("", nil, c.At, "", 0, 0)
+	q, args = s.historyQuery("", nil, c.At, "", 0, 0)
 	newer, err = pick(`SELECT kind, id, at FROM (`+q+`) ORDER BY at, kind, id LIMIT 20`, args, false)
 	return older, newer, err
 }
 
 // HistoryCount zählt die Einträge des Verlaufs unter denselben Filtern wie HistoryRefs.
 func (s *Store) HistoryCount(kind string, tags []string, since int64, mode string) (n int, err error) {
-	q, args := historyQuery(kind, tags, since, mode, 0, 0)
+	q, args := s.historyQuery(kind, tags, since, mode, 0, 0)
 	err = s.DB.QueryRow(`SELECT COUNT(*) FROM (`+q+`)`, args...).Scan(&n)
 	return
 }
 
 // HistoryUnreadCount zählt die noch nicht aufgerufenen Einträge eines Filters seit since (Zähler „neu“).
 func (s *Store) HistoryUnreadCount(kind string, tags []string, since int64) (n int, err error) {
-	q, args := historyQuery(kind, tags, since, "ungelesen", 0, 0)
+	q, args := s.historyQuery(kind, tags, since, "ungelesen", 0, 0)
 	err = s.DB.QueryRow(`SELECT COUNT(*) FROM (`+q+`)`, args...).Scan(&n)
 	return
 }
@@ -1070,7 +1085,7 @@ func (s *Store) UnreadRefs() (map[string]bool, error) {
 
 // HistoryOpenCount zählt die offenen Einträge eines Filters (Zähler der Reiter und im Menü).
 func (s *Store) HistoryOpenCount(kind string, tags []string, since int64) (n int, err error) {
-	q, args := historyQuery(kind, tags, since, "offen", 0, 0)
+	q, args := s.historyQuery(kind, tags, since, "offen", 0, 0)
 	err = s.DB.QueryRow(`SELECT COUNT(*) FROM (`+q+`)`, args...).Scan(&n)
 	return
 }
@@ -2037,7 +2052,8 @@ type ListItem struct {
 	Text       string
 	DoneAt     int64 // 0 = offen
 	CreatedAt  int64
-	Nr         int64 // Nummer der Notiz bzw. Planung, zu der der Punkt gehört (nur gelesen)
+	Nr         int64  // Nummer der Notiz bzw. Planung, zu der der Punkt gehört (nur gelesen)
+	ShipStatus string // Status der Sendung des Punkts (nur gelesen; "" = keine Sendung)
 }
 
 const listCols = `l.id, l.name, l.project, l.description, l.described_at, l.nr, l.joplin_id, l.joplin_dirty, l.joplin_pushed_at, l.created_at, l.updated_at,
@@ -2121,9 +2137,10 @@ func (s *Store) queryItems(where string, args ...any) ([]*ListItem, error) {
 	// Punkte im Papierkorb bleiben außen vor.
 	where = "WHERE i.deleted_at = 0 AND " + strings.TrimPrefix(where, "WHERE ")
 	rows, err := s.DB.Query(`SELECT i.id, i.list_id, i.job_id, i.text, i.done_at, i.created_at, i.planning_id, i.shipment_id,
-		COALESCE(j.nr, p.nr, 0) FROM list_items i
+		COALESCE(j.nr, p.nr, 0), COALESCE(sh.status, '') FROM list_items i
 		LEFT JOIN jobs j ON i.job_id != '' AND j.id = i.job_id
-		LEFT JOIN plannings p ON i.planning_id != '' AND p.id = i.planning_id `+where, args...)
+		LEFT JOIN plannings p ON i.planning_id != '' AND p.id = i.planning_id
+		LEFT JOIN shipments sh ON i.shipment_id != '' AND sh.id = i.shipment_id `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2131,7 +2148,7 @@ func (s *Store) queryItems(where string, args ...any) ([]*ListItem, error) {
 	var out []*ListItem
 	for rows.Next() {
 		var it ListItem
-		if err := rows.Scan(&it.ID, &it.ListID, &it.JobID, &it.Text, &it.DoneAt, &it.CreatedAt, &it.PlanningID, &it.ShipmentID, &it.Nr); err != nil {
+		if err := rows.Scan(&it.ID, &it.ListID, &it.JobID, &it.Text, &it.DoneAt, &it.CreatedAt, &it.PlanningID, &it.ShipmentID, &it.Nr, &it.ShipStatus); err != nil {
 			return nil, err
 		}
 		out = append(out, &it)
@@ -2139,18 +2156,18 @@ func (s *Store) queryItems(where string, args ...any) ([]*ListItem, error) {
 	return out, rows.Err()
 }
 
-// ListItems liefert die Punkte einer Liste: offene zuerst, dann erledigte, je nach Eingang (neueste unten).
+// ListItems liefert die Punkte einer Liste: offene zuerst, dann erledigte, je nach Eingang (neueste oben).
 func (s *Store) ListItems(listID string) ([]*ListItem, error) {
-	return s.queryItems(`WHERE i.list_id = ? ORDER BY i.done_at != 0, i.created_at`, listID)
+	return s.queryItems(`WHERE i.list_id = ? ORDER BY i.done_at != 0, i.created_at DESC, i.rowid DESC`, listID)
 }
 
 // ItemsActive liefert die Punkte aller Listen in einem Zug, je Liste wie ListItems sortiert. doneAfter > 0: nur
 // offene und die nach doneAfter erledigten (Listenübersicht); 0 = alle.
 func (s *Store) ItemsActive(doneAfter int64) ([]*ListItem, error) {
 	if doneAfter > 0 {
-		return s.queryItems(`WHERE (i.done_at = 0 OR i.done_at > ?) ORDER BY i.list_id, i.done_at != 0, i.created_at`, doneAfter)
+		return s.queryItems(`WHERE (i.done_at = 0 OR i.done_at > ?) ORDER BY i.list_id, i.done_at != 0, i.created_at DESC, i.rowid DESC`, doneAfter)
 	}
-	return s.queryItems(`WHERE 1 ORDER BY i.list_id, i.done_at != 0, i.created_at`)
+	return s.queryItems(`WHERE 1 ORDER BY i.list_id, i.done_at != 0, i.created_at DESC, i.rowid DESC`)
 }
 
 func (s *Store) ItemsByJob(jobID string) ([]*ListItem, error) {

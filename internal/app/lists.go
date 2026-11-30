@@ -266,7 +266,7 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 		instr, schema = dictationInstructions+agentActionRule, dictationSchemaWithAction()
 	}
 	req := openai.Request{
-		Area: openai.AreaDictation, Instructions: instr, MaxOutputTokens: 3000,
+		Prompt: "notiz_auswertung", Instructions: instr, MaxOutputTokens: 3000,
 		ReasoningEffort: a.Cfg.PlanReasoningEffort, SchemaName: "diktat", Schema: schema,
 		Input: fmt.Sprintf("Heute ist der %s. %s\n%s\n%s\n%s\n%s\nDiktat (#%d):\n%s", time.Now().Format("02.01.2006"), appointmentHint(j.RecordedAt), a.tagHint(), known, a.memoryHint(), a.noteContextHint(j), j.Nr, input),
 		// Eigene Suche in früheren Notizen, wenn Kontext fehlt.
@@ -846,6 +846,10 @@ func (a *App) deleteJob(j *store.Job) error {
 	if err := a.trashJob(j, at); err != nil {
 		return err
 	}
+	// Protokoll eines Agenten-Auftrags kann Befehle mit Zugangsdaten enthalten: mit der Notiz weg, nicht erst nach 7 Tagen.
+	if _, err := a.DB.DeleteAgentLog(j.ID); err != nil {
+		logf("Löschen: Agent-Protokoll %s: %v", j.ID, err)
+	}
 	if j.PlanningID != "" {
 		if err := a.detach(j.PlanningID, at); err != nil {
 			logf("Löschen: Planung %s: %v", j.PlanningID, err)
@@ -986,6 +990,7 @@ func (a *App) removeJob(j *store.Job) error {
 // Test-Events aus der Zeit, als sie noch Einträge wurden (seit 4.6.1.11 entsteht dafür keiner mehr). Fehlgeschlagene Aufträge bleiben: ein Fehler (z. B. der KI-API) wird behoben und der
 // Eintrag neu ausgewertet; löschen nur von Hand.
 func (a *App) Purge() {
+	a.adPrune() // verworfene Werbe-Mails nach 7 Tagen
 	jobs, err := a.DB.FailedJobs()
 	if err != nil {
 		logf("Aufräumen: %v", err)
@@ -1166,10 +1171,14 @@ func (a *App) handleDeleteFailed(w http.ResponseWriter, r *http.Request) {
 
 // --- Listen: API ---
 
-func itemJSON(it *store.ListItem) map[string]any {
+func (a *App) itemJSON(it *store.ListItem) map[string]any {
 	m := map[string]any{"id": it.ID, "text": it.Text, "erledigt": it.DoneAt, "angelegt": it.CreatedAt, "eintrag": it.JobID, "planung": it.PlanningID}
 	if it.Nr > 0 {
 		m["nr"] = it.Nr
+	}
+	if mk := a.itemMark(it); mk != nil {
+		m["auszeichnung"] = map[string]string{"icon": mk.Icon, "farbe": mk.Color, "text": mk.Label}
+		m["anzeige"] = mk.Rest
 	}
 	return m
 }
@@ -1238,7 +1247,7 @@ func (a *App) handleLists(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, it := range items {
-			m := withRead(itemJSON(it), it, unread)
+			m := withRead(a.itemJSON(it), it, unread)
 			m["ref"] = refs[it.ID]
 			withTags(m, tags[it.ID])
 			byList[it.ListID] = append(byList[it.ListID], m)
@@ -1299,7 +1308,7 @@ func (a *App) handleList(w http.ResponseWriter, r *http.Request) {
 	m := listJSON(l)
 	list := make([]map[string]any, 0, len(items))
 	for _, it := range items {
-		im := withRead(itemJSON(it), it, unread)
+		im := withRead(a.itemJSON(it), it, unread)
 		im["ref"] = refs[it.ID]
 		withTags(im, tags[it.ID])
 		list = append(list, im)

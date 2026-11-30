@@ -178,13 +178,13 @@ func (c *Client) transcribeMultipart(ctx context.Context, model, name string, au
 
 // Image erzeugt ein Bild (Images-API) und liefert die Bilddaten (Format je Anbieter: WebP, PNG oder JPEG) und die
 // Kosten, die der Anbieter meldet (nil = keine Angabe). quality: low | medium | high; size z. B. 1536x1024.
-func (c *Client) Image(ctx context.Context, model, prompt, size, quality string) ([]byte, *float64, error) {
+func (c *Client) Image(ctx context.Context, model, prompt, size, quality string) ([]byte, ImageUsage, error) {
 	body := map[string]any{"model": model, "prompt": prompt, "n": 1}
 	path := "/images/generations"
 	switch c.Dialect {
 	case "openai", "":
 		if c.Chat {
-			return nil, nil, i18n.Errorf("%s erzeugt keine Bilder", c.label())
+			return nil, ImageUsage{}, i18n.Errorf("%s erzeugt keine Bilder", c.label())
 		}
 		body["size"], body["quality"], body["output_format"], body["output_compression"] = size, quality, "webp", 80
 	case "xai":
@@ -201,12 +201,12 @@ func (c *Client) Image(ctx context.Context, model, prompt, size, quality string)
 			body["provider"] = p
 		}
 	default:
-		return nil, nil, i18n.Errorf("%s erzeugt keine Bilder", c.label())
+		return nil, ImageUsage{}, i18n.Errorf("%s erzeugt keine Bilder", c.label())
 	}
 	data, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, "POST", c.Base+path, bytes.NewReader(data))
 	if err != nil {
-		return nil, nil, err
+		return nil, ImageUsage{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	var out struct {
@@ -216,10 +216,10 @@ func (c *Client) Image(ctx context.Context, model, prompt, size, quality string)
 		Usage json.RawMessage `json:"usage"`
 	}
 	if err := c.send(req, &out); err != nil {
-		return nil, nil, err
+		return nil, ImageUsage{}, err
 	}
 	if len(out.Data) == 0 || out.Data[0].B64 == "" {
-		return nil, nil, i18n.Errorf("%s hat kein Bild geliefert", c.label())
+		return nil, ImageUsage{}, i18n.Errorf("%s hat kein Bild geliefert", c.label())
 	}
 	b64 := out.Data[0].B64
 	if i := strings.Index(b64, ";base64,"); strings.HasPrefix(b64, "data:") && i > 0 {
@@ -227,9 +227,23 @@ func (c *Client) Image(ctx context.Context, model, prompt, size, quality string)
 	}
 	img, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
-		return nil, nil, i18n.Errorf("Bild von %s nicht lesbar: %w", c.label(), err)
+		return nil, ImageUsage{}, i18n.Errorf("Bild von %s nicht lesbar: %w", c.label(), err)
 	}
-	return img, reportedCost(out.Usage), nil
+	var u struct {
+		In      int `json:"input_tokens"`
+		Out     int `json:"output_tokens"`
+		Details struct {
+			Cached int `json:"cached_tokens"`
+		} `json:"input_tokens_details"`
+	}
+	json.Unmarshal(out.Usage, &u)
+	return img, ImageUsage{InputTokens: u.In, CachedTokens: u.Details.Cached, OutputTokens: u.Out, ReportedCost: reportedCost(out.Usage)}, nil
+}
+
+// ImageUsage: Verbrauch einer Bilderzeugung (Tokens, soweit der Anbieter sie meldet; Kosten, wenn er sie meldet).
+type ImageUsage struct {
+	InputTokens, CachedTokens, OutputTokens int
+	ReportedCost                            *float64
 }
 
 // aspectRatio: Seitenverhältnis aus einer Größe „BxH“ (Anbieter, die nur Verhältnisse kennen).
@@ -309,8 +323,8 @@ type Request struct {
 	MaxToolCalls    int
 	SchemaName      string
 	Schema          map[string]any
-	// Area: Bereich der KI (AreaTitle, AreaDictation, AreaResearch); der Router wählt danach den Anbieter.
-	Area string
+	// Prompt: Kennung der Aufrufstelle (Prompt-Registry); der Router löst sie zum Channel auf und wählt den Anbieter.
+	Prompt string
 	// Functions: eigene Werkzeuge, die die KI aufrufen darf; Call führt einen Aufruf aus (Ergebnis als Text an die KI).
 	// Höchstens MaxFunctionRounds Runden mit Aufrufen, danach muss sie antworten.
 	Functions         []Function
@@ -331,6 +345,7 @@ type Result struct {
 	Text         string
 	Citations    []Citation
 	InputTokens  int
+	CachedTokens int // davon aus dem Cache (Responses-API)
 	OutputTokens int
 	Searches     int
 	Calls        int      // ausgeführte eigene Werkzeugaufrufe
@@ -419,6 +434,7 @@ func (c *Client) respondResponses(ctx context.Context, r Request) (*Result, erro
 			return nil, err
 		}
 		total.InputTokens += res.InputTokens
+		total.CachedTokens += res.CachedTokens
 		total.OutputTokens += res.OutputTokens
 		total.Searches += res.Searches
 		total.ReportedCost = addCost(total.ReportedCost, res.ReportedCost)
@@ -473,12 +489,15 @@ func (c *Client) respondOnce(ctx context.Context, body map[string]any) (*Result,
 	var usage struct {
 		InputTokens  int `json:"input_tokens"`
 		OutputTokens int `json:"output_tokens"`
-		ServerTools  *struct {
+		InputDetails struct {
+			Cached int `json:"cached_tokens"`
+		} `json:"input_tokens_details"`
+		ServerTools *struct {
 			WebSearchCalls int `json:"web_search_calls"`
 		} `json:"server_side_tool_usage_details"` // xAI
 	}
 	json.Unmarshal(out.Usage, &usage)
-	res := &Result{InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, ReportedCost: reportedCost(out.Usage)}
+	res := &Result{InputTokens: usage.InputTokens, CachedTokens: usage.InputDetails.Cached, OutputTokens: usage.OutputTokens, ReportedCost: reportedCost(out.Usage)}
 	if out.Status == "incomplete" {
 		res.Incomplete = "unbekannt"
 		if out.IncompleteDetails != nil {

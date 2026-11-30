@@ -18,7 +18,7 @@ import (
 // zeigt dann „Adresse geändert“ mit der neuen Adresse. Die Adressen vor v1 gibt es nicht mehr (Nutzer 27.11.2026).
 
 const (
-	pathHook              = "/api/v1/pebble/hook"
+	pathHook              = "/api/v1/webhooks" // alle Webhooks, auch die Pebble-App (bis 4.10: /api/v1/pebble/hook)
 	pathCalendar          = "/api/v1/calendar"
 	pathMCP               = "/api/v1/mcp"
 	pathOAuth             = "/api/v1/oauth"
@@ -39,10 +39,10 @@ func (s *System) legacyRoutes() []legacyRoute { return legacyList(s) }
 
 // legacyList: die früheren, noch gültigen Versionen (in Tests ersetzbar).
 var legacyList = func(s *System) []legacyRoute {
-	// Beispiel für eine künftige v2 des Webhooks (v1 läuft weiter und warnt):
-	//   {Pattern: "POST /api/v1/pebble/hook", Name: "Pebble-App (Webhook)", New: "/api/v2/pebble/hook",
-	//    Serve: s.handleHook, Who: legacyHookUser}
-	return nil
+	return []legacyRoute{
+		// Bis 4.10 hatte die Pebble-App eine eigene Adresse; sie läuft weiter und weist auf die neue hin.
+		{Pattern: "POST /api/v1/pebble/hook", Name: "Pebble-App (Webhook)", New: pathHook, Serve: s.handleWebhook, Who: legacyHookUser},
+	}
 }
 
 // legacyHookUser / legacyCalendarUser: Nutzer eines Aufrufs über sein Token (für Hinweise an genau ihn).

@@ -121,7 +121,8 @@ type telemetryMonth struct {
 	Channel string          `json:"kanal"`
 	Month   string          `json:"monat"`
 	Rings   []telemetryRing `json:"ringe"`
-	Users   int             `json:"-"` // Nutzer mit eingeschalteter Statistik (0 = nichts senden), nicht gesendet
+	AI      *telemetryAI    `json:"ki,omitempty"` // KI-Nutzung (Schalter TELEMETRY_AI)
+	Users   int             `json:"-"`            // Nutzer mit eingeschalteter Statistik (0 = nichts senden), nicht gesendet
 }
 
 type telemetryEvent struct {
@@ -181,6 +182,11 @@ func (s *System) telemetryMonthly(month string, only *App) (*telemetryMonth, err
 	if len(m.Rings) > telemetryMaxRings {
 		logf("Statistik: %d Ringe, gesendet werden die ersten %d", len(m.Rings), telemetryMaxRings)
 		m.Rings = m.Rings[:telemetryMaxRings]
+	}
+	if m.Users > 0 && only == nil && s.telemetryAIOn() {
+		if m.AI, err = s.telemetryAIUsage(time.Now()); err != nil {
+			return nil, err
+		}
 	}
 	return m, nil
 }
@@ -472,19 +478,25 @@ func (a *App) telemetryOn() bool { return a.System.telemetryOn() }
 func (s *System) handleTelemetrySave(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Active *bool `json:"aktiv"`
+		AI     *bool `json:"ki"` // KI-Tokens und Modelle mitsenden; fehlt = unverändert
 	}
 	if readJSON(r, &in) != nil || in.Active == nil {
 		writeErr(w, 400, "ungueltig", "aktiv fehlt")
 		return
 	}
 	was := s.telemetryOn()
-	v := "inaktiv"
-	if *in.Active {
-		v = "aktiv"
+	onOff := func(b bool) string {
+		if b {
+			return "aktiv"
+		}
+		return "inaktiv"
 	}
 	vals, err := s.DB.Settings()
 	if err == nil {
-		vals[config.Telemetry] = v
+		vals[config.Telemetry] = onOff(*in.Active)
+		if in.AI != nil {
+			vals[config.TelemetryAI] = onOff(*in.AI)
+		}
 		err = s.DB.SaveSettings(vals)
 	}
 	if err != nil {
@@ -504,7 +516,7 @@ func (s *System) handleTelemetrySave(w http.ResponseWriter, r *http.Request) {
 			a.telemetryQueue(func([]telemetryEvent) []telemetryEvent { return nil })
 		}
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "aktiv": *in.Active})
+	writeJSON(w, 200, map[string]any{"ok": true, "aktiv": *in.Active, "ki": s.telemetryAIOn()})
 }
 
 // telemetryRingEvent meldet ein Inaktiv- oder Aktiv-Setzen sofort (im Hintergrund); geht es nicht, kommt das
@@ -647,7 +659,7 @@ func (a *App) telemetryFlush(ctx context.Context) {
 // handleTelemetry: ob die Statistik in diesem Build verfügbar und für den Nutzer eingeschaltet ist.
 func (a *App) handleTelemetry(w http.ResponseWriter, r *http.Request) {
 	admin := a.isAdmin()
-	out := map[string]any{"verfuegbar": telemetryAvailable(), "aktiv": a.telemetryOn(), "admin": admin}
+	out := map[string]any{"verfuegbar": telemetryAvailable(), "aktiv": a.telemetryOn(), "ki": a.System.telemetryAIOn(), "admin": admin}
 	if !telemetryAvailable() {
 		writeJSON(w, 200, out)
 		return
@@ -685,6 +697,12 @@ func (a *App) handleTelemetry(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if admin && a.System.telemetryAIOn() {
+		if m.AI, err = a.System.telemetryAIUsage(time.Now()); err != nil {
+			writeErr(w, 500, "speicher", "Datenbankfehler")
+			return
+		}
+	}
 	out["bericht"], out["ereignisse"] = m, events
 	writeJSON(w, 200, out)
 }
@@ -693,6 +711,7 @@ func (a *App) handleTelemetry(w http.ResponseWriter, r *http.Request) {
 var globalLife struct {
 	mu    sync.Mutex
 	life  json.RawMessage
+	ai    json.RawMessage // je Channel die Top-3-Modelle aller Installationen (fehlt bei älteren Empfängern)
 	stand int64
 	at    time.Time
 }
@@ -731,13 +750,14 @@ func (a *App) handleGlobalLife(w http.ResponseWriter, r *http.Request) {
 		defer resp.Body.Close()
 		var in struct {
 			Life  json.RawMessage `json:"lebensdauer"`
+			AI    json.RawMessage `json:"ki_channels"`
 			Stand int64           `json:"stand"`
 		}
 		if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&in) != nil || len(in.Life) == 0 {
 			writeErr(w, 502, "senden", "Antwort des Empfängers unbrauchbar")
 			return
 		}
-		globalLife.life, globalLife.stand, globalLife.at = in.Life, in.Stand, time.Now()
+		globalLife.life, globalLife.ai, globalLife.stand, globalLife.at = in.Life, in.AI, in.Stand, time.Now()
 	}
 	rings, err := a.DB.Rings()
 	if err != nil {
@@ -759,7 +779,15 @@ func (a *App) handleGlobalLife(w http.ResponseWriter, r *http.Request) {
 		}
 		own = append(own, map[string]any{"status": status, "stunden": math.Round(secs/36) / 100, "ring": g.HardwareID})
 	}
-	writeJSON(w, 200, map[string]any{"lebensdauer": globalLife.life, "stand": globalLife.stand, "eigene": own})
+	out := map[string]any{"lebensdauer": globalLife.life, "stand": globalLife.stand, "eigene": own}
+	if len(globalLife.ai) > 0 && a.System.telemetryAIOn() { // KI-Daten aller nur, wer selbst KI-Daten sendet
+		out["ki_channels"] = globalLife.ai // Preise je Anfrage rechnet der Empfänger
+		// Eigene Tokens je Anfrage zum Vergleich (bleiben auf dem Server, die Seite rechnet mit den Preisen des Empfängers).
+		if own, err := a.System.telemetryAIUsage(time.Now()); err == nil {
+			out["ki_eigene"] = ownAIAverages(own)
+		}
+	}
+	writeJSON(w, 200, out)
 }
 
 // telemetryVersion: Versionsnummer ohne Kanal-Endung („4.6.0-nightly“ → „4.6.0“) – eine Version ist in jedem Kanal

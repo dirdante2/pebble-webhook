@@ -428,7 +428,7 @@ func (a *App) train(ctx context.Context) (info TrainInfo) {
 	input := fmt.Sprintf("Heute ist der %s.\n\n%s\n\nVorhandene Listen: %s\n%s\n\nNotizen:\n%s\nPlanungen:\n%s\nBeobachtungen (Korrekturen und Antworten des Nutzers, meist Einzelfälle):\n%s",
 		time.Now().Format("02.01.2006"), a.memoryHint()+"\n\n"+a.termHint(), strings.Join(names, ", "), a.tagHint(), notes.String(), plans.String(), obs.String())
 	res, err := a.respond(ctx, openai.Request{
-		Area: openai.AreaDictation, Instructions: fmt.Sprintf(trainInstructions, trainNewMax, trainTermMax), Input: input,
+		Prompt: "lernlauf", Instructions: fmt.Sprintf(trainInstructions, trainNewMax, trainTermMax), Input: input,
 		MaxOutputTokens: 3000, ReasoningEffort: a.Cfg.PlanReasoningEffort, SchemaName: "lernlauf", Schema: trainSchema,
 	})
 	if err != nil {
@@ -703,7 +703,7 @@ func (a *App) learnObservations(ctx context.Context) {
 		names = append(names, listRef(l))
 	}
 	res, err := a.respond(ctx, openai.Request{
-		Area: openai.AreaDictation, Instructions: fmt.Sprintf(observeInstructions, 4, observeTermMax), SchemaName: "beobachtungen", Schema: trainSchema,
+		Prompt: "beobachtungen", Instructions: fmt.Sprintf(observeInstructions, 4, observeTermMax), SchemaName: "beobachtungen", Schema: trainSchema,
 		MaxOutputTokens: 1500, ReasoningEffort: a.Cfg.PlanReasoningEffort,
 		Input: fmt.Sprintf("%s\n\n%s\n\nListen: %s\n\nBeobachtungen:\n%s", a.memoryHint(), a.termHint(), strings.Join(names, ", "), obs.String()),
 	})

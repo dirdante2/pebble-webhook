@@ -2,7 +2,7 @@
   --bg: #f4f5f7; --flaeche: #fff; --text: #171a20; --leise: #5d6673; --linie: #dde1e7;
   --akzent: #2f6fde; --akzent-text: #fff; --gut: #1f8a4c; --warn: #b26a00; --schlecht: #c0392b;
   --diktat: #2f6fde; --planung: #7a4bd1; --radius: 12px;
-  --s1: #2a78d6; --s2: #eb6834; --s3: #1f9e74; --s4: #8e55c9;
+  --s1: #2a78d6; --s2: #eb6834; --s3: #1f9e74; --s4: #8e55c9; --s5: #b08514; --s6: #cf4440; --s7: #c2509e;
   color-scheme: light dark;
 }
 /* Nacht: nach System (ohne data-modus) oder fest gewählt (data-modus="dunkel"); Akzent setzt theme.js je Palette. */
@@ -10,13 +10,13 @@
   :root:not([data-modus="hell"]) {
     --bg: #14181f; --flaeche: #1d222b; --text: #e8ebf0; --leise: #9aa4b2; --linie: #2f3643;
     --akzent: #6b9cf5; --akzent-text: #0e1116; --gut: #4cc17f; --warn: #e0a341; --schlecht: #ef6b5e;
-    --diktat: #6b9cf5; --planung: #a98bf0; --s1: #3987e5; --s2: #d95926; --s3: #3fbf8f; --s4: #a77ee0;
+    --diktat: #6b9cf5; --planung: #a98bf0; --s1: #3987e5; --s2: #d95926; --s3: #3fbf8f; --s4: #a77ee0; --s5: #d9ab3d; --s6: #e5736a; --s7: #d97ec0;
   }
 }
 :root[data-modus="dunkel"] {
     --bg: #14181f; --flaeche: #1d222b; --text: #e8ebf0; --leise: #9aa4b2; --linie: #2f3643;
     --akzent: #6b9cf5; --akzent-text: #0e1116; --gut: #4cc17f; --warn: #e0a341; --schlecht: #ef6b5e;
-    --diktat: #6b9cf5; --planung: #a98bf0; --s1: #3987e5; --s2: #d95926; --s3: #3fbf8f; --s4: #a77ee0;
+    --diktat: #6b9cf5; --planung: #a98bf0; --s1: #3987e5; --s2: #d95926; --s3: #3fbf8f; --s4: #a77ee0; --s5: #d9ab3d; --s6: #e5736a; --s7: #d97ec0;
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; scrollbar-gutter: stable; }
@@ -190,8 +190,13 @@ textarea { min-height: 9rem; resize: vertical; }
 .kachel.klein { padding: .55rem .8rem; }
 .kachel.klein .zahl { font-size: 1.2rem; }
 .diagramm { display: block; width: 100%; height: auto; margin-top: .4rem; }
-.diagramm .s1, .legende .s1 { fill: var(--s1); background: var(--s1); }
-.diagramm .s2, .legende .s2 { fill: var(--s2); background: var(--s2); }
+.diagramm .s1, .legende .s1, .balken i.s1, .punkt.s1, .anteilbalken i.s1 { fill: var(--s1); background: var(--s1); }
+.diagramm .s2, .legende .s2, .balken i.s2, .punkt.s2, .anteilbalken i.s2 { fill: var(--s2); background: var(--s2); }
+.diagramm .s3, .legende .s3, .balken i.s3, .punkt.s3, .anteilbalken i.s3 { fill: var(--s3); background: var(--s3); }
+.diagramm .s4, .legende .s4, .balken i.s4, .punkt.s4, .anteilbalken i.s4 { fill: var(--s4); background: var(--s4); }
+.diagramm .s5, .legende .s5, .balken i.s5, .punkt.s5, .anteilbalken i.s5 { fill: var(--s5); background: var(--s5); }
+.diagramm .s6, .legende .s6, .balken i.s6, .punkt.s6, .anteilbalken i.s6 { fill: var(--s6); background: var(--s6); }
+.diagramm .s7, .legende .s7, .balken i.s7, .punkt.s7, .anteilbalken i.s7 { fill: var(--s7); background: var(--s7); }
 .diagramm .gitter { stroke: var(--linie); stroke-width: 1; }
 .diagramm .achse { fill: var(--leise); font-size: 10px; font-variant-numeric: tabular-nums; }
 .diagramm .treffer { fill: transparent; cursor: pointer; outline: none; }
@@ -388,6 +393,17 @@ dl.eckdaten a.beleg { font-weight: 400; font-size: .82rem; white-space: nowrap; 
 .block.listenbezug .lp.erledigt .lptext > div:first-child { text-decoration: none; }
 details.einklapp > summary { color: var(--leise); font-size: .9rem; cursor: pointer; padding: .35rem 0; }
 details.technik { border-top: 1px solid var(--linie); margin-top: 1.1rem; padding-top: .3rem; }
+details.technik table { width: 100%; border-collapse: collapse; font-size: .85rem; margin: .4rem 0 .8rem; font-variant-numeric: tabular-nums; }
+details.technik th, details.technik td { text-align: left; vertical-align: top; padding: .25rem .4rem; border-bottom: 1px solid var(--linie); }
+details.technik thead th, details.technik tbody th { color: var(--leise); font-weight: 500; }
+details.technik table.technik th { width: 1%; white-space: nowrap; }
+details.technik .zahl { text-align: right; white-space: nowrap; }
+details.technik .umbruch { overflow-wrap: anywhere; }
+details.technik table.kianfragen td:first-child { white-space: nowrap; }
+details.technik table.kianfragen td:nth-child(2) { width: 100%; }
+details.technik tr.antwort td { border-top: 0; padding-top: 0; font-size: .8rem; }
+details.technik tr:has(+ tr.antwort) td { border-bottom: 0; }
+details.technik tfoot td { font-weight: 600; border-bottom: 0; }
 .block.quelle { border: 1px solid var(--linie); border-radius: var(--radius); background: var(--flaeche); padding: 0 .9rem .7rem; margin-top: 1.3rem; }
 .beschreibung { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: .5rem; }
 .kartenzeit { font-size: .82rem; white-space: nowrap; flex: none; }
@@ -928,6 +944,8 @@ svg.balken.zweiteilig.knapp .rest, svg.balken.zweiteilig.knapp .eigen { fill: va
 .kizeile { display: grid; grid-template-columns: minmax(0, 1fr) 1.9rem; grid-template-areas: "name stift" "info stift"; align-items: center; gap: 0 .5rem;
   width: 100%; min-height: 2.75rem; padding: .55rem 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .kizeile + .kizeile { border-top: 1px solid var(--linie); }
+a.kizeile { text-decoration: none; }
+.kizeile .fehlertext { color: var(--schlecht); }
 .kizeilename { grid-area: name; font-weight: 600; overflow-wrap: anywhere; }
 .kizeile .leise { grid-area: info; font-size: .88rem; overflow-wrap: anywhere; }
 .kizeilestift { grid-area: stift; width: 1.2rem; height: 1.2rem; color: var(--leise); }
@@ -1068,5 +1086,76 @@ html.wischt, html.wischt body { overflow-x: clip; }
 code.agentwerkzeug { font-size: .8rem; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 pre.agentausgabe { margin: 0; padding: .5rem .7rem; border-radius: 8px; background: var(--bg); border: 1px solid var(--linie); font-size: .75rem; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 18rem; overflow-y: auto; }
 .agentfreigabe pre.agentausgabe { margin: .4rem 0; }
+.agenterklaerung { margin: .4rem 0; font-size: 1rem; }
+.agentdetails summary { cursor: pointer; font-size: .85rem; color: var(--leise, inherit); }
 dl.agentwerte dd { min-width: 0; overflow-wrap: anywhere; }
 dl.agentwerte code { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Auszeichnung eines Listenpunkts (z. B. Sendungsstand): Icon + Farbe statt Textpräfix */
+.lpmarke { display: inline-flex; align-items: center; gap: .25em; white-space: nowrap; vertical-align: baseline; }
+.lpmarke svg { width: 1.05em; height: 1.05em; flex: none; }
+
+/* Prompts je Channel (Status → KI → Prompts) */
+.kiprompttabs { display: flex; flex-wrap: wrap; row-gap: .4rem; margin-bottom: 1rem; }
+.kiprompttabs .btn { flex: 0 1 auto; }
+.kiprompt { margin-bottom: .6rem; }
+.kiprompt .zeile { display: flex; justify-content: space-between; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.kiprompt .kipromptkopf { display: inline-flex; align-items: center; gap: .5rem; }
+.kiprompt.ziehbar { touch-action: pan-y; }
+.kiprompt.ziehbar .kigriff { cursor: grab; touch-action: none; }
+.kiprompt.ziehen { opacity: .55; cursor: grabbing; }
+.kiprompttabs .btn.kipromptziel { background: var(--akzent); border-color: var(--akzent); color: var(--akzent-text); }
+a.kipromptlink { text-decoration: none; color: inherit; }
+
+/* KI-Kosten: Channel-Balken, aufklappbare Prompts, Tages-Aufteilung */
+.kostkacheln { grid-template-columns: repeat(3, 1fr); }
+.kostkacheln .kachel:first-child { grid-column: auto; }
+@media (max-width: 520px) { .kostkacheln { grid-template-columns: 1fr 1fr; } .kostkacheln .kachel:first-child { grid-column: 1 / -1; } }
+.legende.kostlegende { flex-direction: row; flex: none; gap: .3rem 1rem; }
+.kostlegende span { flex: 0 0 auto; width: auto; display: inline-flex; align-items: center; }
+.kostanteil { margin-top: .6rem; }
+.anteilbalken { display: flex; gap: 2px; height: .9rem; margin: .45rem 0 .5rem; border-radius: .35rem; overflow: hidden; }
+.anteilbalken i { display: block; flex: 0 1 0; min-width: 3px; }
+.ablesen .punkt { opacity: 1; }
+.punkt { display: inline-block; width: .65rem; height: .65rem; border-radius: 50%; margin-right: .4rem; vertical-align: -1px; background: var(--leise); }
+.kostname { display: flex; align-items: center; min-width: 0; }
+.kostname, .balkenzeile .wert { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kostkanal { border-bottom: 1px solid var(--linie); }
+.kostkanal:last-of-type { border-bottom: 0; }
+.kostkanal > summary { list-style: none; cursor: pointer; }
+.kostkanal > summary::-webkit-details-marker { display: none; }
+.kostkanal > summary .balkenzeile { margin: .55rem 0; }
+.kostkanal[open] > summary .balkenzeile { font-weight: 600; }
+.kostprompts { margin: .2rem 0 .7rem 1.05rem; }
+.kostprompts .balkenzeile { font-size: .88rem; margin: .35rem 0; }
+.kosttagteil { white-space: nowrap; margin-right: .7rem; }
+table.werte tr.gruppe th { text-align: left; padding-top: .7rem; font-weight: 600; }
+.kitopkanal { margin: .7rem 0; }
+.kitopkanal h3 { display: flex; align-items: center; gap: .45rem; font-size: 1rem; margin: .1rem 0 .3rem; }
+.kitopkanal .feldname { margin: .35rem 0 0; font-size: .8rem; color: var(--leise); }
+.kitoplegende { list-style: none; padding: 0; margin: .4rem 0 0; font-size: .88rem; }
+.kitoplegende li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .1rem .5rem; align-items: baseline; padding: .2rem 0; }
+.kitopname { overflow-wrap: anywhere; min-width: 0; }
+.kitoplegende .wert { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.kitopkanal details .kitoplegende li { grid-template-columns: minmax(0, 1fr); }
+.kitopkanal details .kitoplegende .wert { white-space: normal; font-size: .82rem; color: var(--leise); }
+.anteilbalken i[data-farbe] { background: var(--mf); }
+.kimodell { margin: .35rem 0 .6rem; }
+.kimodell .zeile strong { font-weight: 600; font-size: .9rem; overflow-wrap: anywhere; }
+.kimodell .wortbalken { background: color-mix(in srgb, var(--mf) 40%, transparent); }
+.kimodell .wortbalken i:not(.eigen) { background: var(--mf); }
+.kimodell .klein { margin: 0; }
+.kitopkanal .punkt { animation: none; flex: none; }
+.kipunkt { display: inline-block; background: var(--mf); animation: none; margin-right: .4rem; vertical-align: baseline; }
+
+/* Zustellfoto über dem Text: beschnitten, Tippen öffnet das ganze Bild. */
+.zustellfotos { display: flex; gap: .5rem; margin: .6rem 0; }
+button.zustellfoto { flex: 1 1 0; min-width: 0; padding: 0; border: 0; background: none; cursor: zoom-in; border-radius: 8px; overflow: hidden; }
+button.zustellfoto img { display: block; width: 100%; height: 11rem; object-fit: cover; background: var(--linie); }
+dialog.bildfenster { padding: 0; border: 0; background: transparent; max-width: 96vw; max-height: 96dvh; }
+dialog.bildfenster::backdrop { background: rgb(0 0 0 / .8); }
+dialog.bildfenster img { display: block; max-width: 96vw; max-height: 92dvh; object-fit: contain; border-radius: 8px; }
+dialog.bildfenster .schliessen { position: absolute; top: .4rem; right: .4rem; width: 2.4rem; height: 2.4rem; border-radius: 50%; border: 0; background: rgb(0 0 0 / .6); color: #fff; font-size: 1.5rem; line-height: 1; }
+.zustellfotos.raster { display: grid; grid-template-columns: 1fr 1fr; }
+button.zustellfoto { position: relative; }
+.zustellfotos.raster button.zustellfoto img { height: 8rem; }
+button.zustellfoto .bildname { position: absolute; left: 0; right: 0; bottom: 0; padding: .2rem .4rem; font-size: .75rem; color: #fff; background: rgb(0 0 0 / .55); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

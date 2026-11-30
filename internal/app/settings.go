@@ -415,9 +415,9 @@ func (s *SetupServer) handleGet(w http.ResponseWriter, r *http.Request) {
 	}
 	users, _ := s.DB.Users()
 	resp := map[string]any{"felder": settingsView(values, true, scopeAll), "version": s.Version, "eingerichtet": len(users) > 0,
-		"whisper": whisperInfo(whisper.New(s.Boot.DataDir)), "arten": config.ProviderTypes, "docker": inDocker()}
+		"whisper": whisperInfo(whisper.New(s.Boot.DataDir)), "arten": config.ProviderTypesView(), "docker": inDocker()}
 	if _, locked := config.EnvLocked(envKeyOpenRouter); locked && len(users) == 0 {
-		// OpenRouter aus der Umgebung: Vorgaben der Bereiche wie beim Verbinden.
+		// OpenRouter aus der Umgebung: Vorgaben der Channels wie beim Verbinden.
 		resp["openrouter_vorschlag"] = ensureORCatalog(r.Context(), s.DB, false).defaults()
 	}
 	if s.LoadErr != nil && s.LoadErr != ErrNotConfigured {
@@ -481,7 +481,7 @@ func (s *SetupServer) handleSave(w http.ResponseWriter, r *http.Request) {
 		Name     string                      `json:"name"`
 		Werte    map[string]string           `json:"werte"`
 		Zugaenge []config.AIAccess           `json:"zugaenge"` // nil = nicht im Assistenten gewählt (Vorgaben)
-		Bereiche map[string][]config.AIEntry `json:"bereiche"`
+		Channels map[string][]config.AIEntry `json:"channels"`
 		// Systemschlüssel: „nutzer“ = an den Code des ersten Admins gebunden (ein Admin), „code“ = eigener Code
 		// (mehrere Admins). Leer = Vorgabe (nutzer).
 		Systemschluessel string `json:"systemschluessel"`
@@ -506,7 +506,7 @@ func (s *SetupServer) handleSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	merged := mergeSettings(old, in.Werte, scopeAll)
-	if in.Zugaenge != nil && in.Bereiche != nil && len(users) == 0 { // eingerichtete Installation: KI bleibt, wie sie ist
+	if in.Zugaenge != nil && in.Channels != nil && len(users) == 0 { // eingerichtete Installation: KI bleibt, wie sie ist
 		// Schlüssel aus der Umgebung (Docker): gelten für Anbieter ihrer Art ohne eigenen Schlüssel.
 		for kind, env := range map[string]string{"openai": "OPENAI_API_KEY", "openrouter": envKeyOpenRouter} {
 			if v, locked := config.EnvLocked(env); locked {
@@ -518,10 +518,13 @@ func (s *SetupServer) handleSave(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		acc, _ := json.Marshal(in.Zugaenge)
-		areas, _ := json.Marshal(in.Bereiche)
-		merged["KI_ZUGAENGE"], merged["KI_BEREICHE"] = string(acc), string(areas)
+		chans, _ := json.Marshal(in.Channels)
+		merged["KI_ZUGAENGE"], merged["KI_CHANNELS"] = string(acc), string(chans)
 	} else if len(users) == 0 {
 		setupDefaults(merged)
+	}
+	if len(users) == 0 {
+		newInstallFeatures(merged, in.Werte)
 	}
 	if _, err := config.FromValues(s.Boot, func(k string) string { return merged[k] }); err != nil {
 		writeErr(w, 400, "ungueltig", strings.TrimPrefix(err.Error(), "Konfiguration: "))
