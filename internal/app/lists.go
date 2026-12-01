@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strconv"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,11 +19,11 @@ import (
 
 // Dictation ist die Auswertung eines Diktats: Eckdaten und Hinweise, bei Sammelbarem die Punkte für eine Liste.
 type Dictation struct {
-	Titel    string `json:"titel"`
-	Art      string `json:"art"` // notiz | listenpunkt | termin | sendung (Mail zu Bestellung/Paket)
+	Titel string `json:"titel"`
+	Art   string `json:"art"` // notiz | listenpunkt | termin | sendung (Mail zu Bestellung/Paket)
 	// Entscheidung: Einordnung durch das Entscheidungsmodell vor der Auswertung (nil = keins eingerichtet).
 	Entscheidung *noteDecision `json:"entscheidung,omitempty"`
-	Eckdaten []Fact `json:"eckdaten"`
+	Eckdaten     []Fact        `json:"eckdaten"`
 	// Notiz ist der bereinigte Wortlaut: nur was gesagt wurde, ohne Zusatzwissen. Fehlt bei älteren Auswertungen.
 	Notiz string `json:"notiz,omitempty"`
 	// Beschreibung ist Zusatzwissen zum Thema, etwa der Inhalt eines Films. Leer bei persönlichen Notizen.
@@ -60,6 +60,8 @@ type Dictation struct {
 	TitelOffen bool `json:"titel_offen,omitempty"`
 	// Mail: Vorstufen einer Mail-Notiz (Auslesen, Sicherheitsprüfung, Quarantäne); bleibt bei jeder Neuauswertung.
 	Mail *mailCheck `json:"mail,omitempty"`
+	// Anhaenge: Dateien, die der Nutzer oder eine KI per MCP an die Notiz gehängt hat; bleiben bei jeder Neuauswertung.
+	Anhaenge []Attachment `json:"anhaenge,omitempty"`
 }
 
 // DupRef verweist auf den Punkt, den die Liste schon führt: aus Notiz Nr/Eintrag oder Planung.
@@ -298,7 +300,7 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 	d := full.Dictation
 	d.ArtKI = d.Art
 	if prev != nil {
-		d.Mail = prev.Mail
+		d.Mail, d.Anhaenge = prev.Mail, prev.Anhaenge
 	}
 	// Punkte einer früheren Auswertung fallen erst jetzt weg, wo die neue vorliegt (scheitert sie, bleiben sie stehen).
 	// Was der Nutzer an ihnen getan hat, gilt weiter: Liste von Hand und Haken gleicher Punkte.
@@ -983,7 +985,18 @@ func (a *App) removeJob(j *store.Job) error {
 	if err := a.DB.SyncRecordingFlagsOf(j.ID); err != nil {
 		return err
 	}
-	return a.DB.DeleteJob(j.ID)
+	if err := a.DB.DeleteJob(j.ID); err != nil {
+		return err
+	}
+	// Anhänge erst jetzt (endgültig gelöscht); im Papierkorb bleiben sie samt Dateien erhalten.
+	if d := parseDictation(j.Result); d != nil {
+		for _, x := range d.Anhaenge {
+			if p := a.attachPath(x.Datei); p != "" {
+				os.Remove(p)
+			}
+		}
+	}
+	return nil
 }
 
 // Purge löscht leere Aufnahmen (keine Sprache erkannt) nach EMPTY_RETENTION_HOURS endgültig, samt Datei; ebenso

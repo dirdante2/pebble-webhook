@@ -280,5 +280,5 @@ func checkSealedDB(r io.Reader, name string) error {
 var userFileRe = regexp.MustCompile(`^users/[1-9][0-9]{0,8}/daten\.db(-wal)?$`)
 var audioFileRe = regexp.MustCompile(`^audio/[1-9][0-9]{0,8}/`)
 
-// mediaFileRe: Medien im Archiv ab Format 3 (medien/<id>/audio/… oder medien/<id>/bilder/…).
-var mediaFileRe = regexp.MustCompile(`^medien/[1-9][0-9]{0,8}/(audio|bilder)/`)
+// mediaFileRe: Medien im Archiv ab Format 3 (medien/<id>/audio/…, medien/<id>/bilder/…, medien/<id>/anhaenge/…).
+var mediaFileRe = regexp.MustCompile(`^medien/[1-9][0-9]{0,8}/(audio|bilder|anhaenge)/`)

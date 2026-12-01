@@ -1277,6 +1277,9 @@ func (a *App) webhookAssignJob(ctx context.Context, j *store.Job) error {
 		return permanentError{a.T("Webhook gibt es nicht mehr")}
 	}
 	d := Dictation{Art: "sendung", Eckdaten: []Fact{}, Hinweise: []string{}, Punkte: []DictItem{}, Quellen: []Source{}, Fragen: []Question{}}
+	if prev := parseDictation(j.Result); prev != nil {
+		d.Anhaenge = prev.Anhaenge
+	}
 	title := firstNonEmpty(strings.TrimSpace(wj.Data.Merchant), strings.TrimSpace(wj.Data.Carrier), a.T("Sendung")) + ": " + shipStatusName(a, webhookShipStates[wj.Data.State])
 	sh, err := a.webhookApplyShipment(ctx, *hook, wj.Event, wj.Data, j)
 	var unclear errWebhookUnclear

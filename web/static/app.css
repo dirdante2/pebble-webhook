@@ -1087,7 +1087,7 @@ code.agentwerkzeug { font-size: .8rem; white-space: pre-wrap; overflow-wrap: any
 pre.agentausgabe { margin: 0; padding: .5rem .7rem; border-radius: 8px; background: var(--bg); border: 1px solid var(--linie); font-size: .75rem; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 18rem; overflow-y: auto; }
 .agentfreigabe pre.agentausgabe { margin: .4rem 0; }
 .agenterklaerung { margin: .4rem 0; font-size: 1rem; }
-.agentdetails summary { cursor: pointer; font-size: .85rem; color: var(--leise, inherit); }
+.agentdetails summary { cursor: pointer; font-size: .85rem; color: var(--leise); }
 dl.agentwerte dd { min-width: 0; overflow-wrap: anywhere; }
 dl.agentwerte code { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Auszeichnung eines Listenpunkts (z. B. Sendungsstand): Icon + Farbe statt Textpräfix */
@@ -1159,3 +1159,25 @@ dialog.bildfenster .schliessen { position: absolute; top: .4rem; right: .4rem; w
 button.zustellfoto { position: relative; }
 .zustellfotos.raster button.zustellfoto img { height: 8rem; }
 button.zustellfoto .bildname { position: absolute; left: 0; right: 0; bottom: 0; padding: .2rem .4rem; font-size: .75rem; color: #fff; background: rgb(0 0 0 / .55); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Anhänge: Links in der Notiz, eigene Seite zum Bearbeiten */
+.anhaenge { margin: 0; padding-left: 1.1rem; }
+.anhaenge a { overflow-wrap: anywhere; }
+.anhangliste { list-style: none; margin: .5rem 0 1rem; padding: 0; background: var(--flaeche); border: 1px solid var(--linie); border-radius: var(--radius); }
+.anhangzeile { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: .7rem; padding: .55rem .7rem; }
+.anhangzeile + .anhangzeile { border-top: 1px solid var(--linie); }
+.anhangart { min-width: 2.6rem; padding: .3rem .25rem; border-radius: .4rem; background: var(--bg); border: 1px solid var(--linie); font-size: .7rem; font-weight: 700; text-align: center; color: var(--leise); letter-spacing: .03em; }
+.anhangtext { min-width: 0; display: flex; flex-direction: column; gap: .1rem; }
+.anhangtext a { overflow-wrap: anywhere; font-weight: 500; }
+.anhangtext .leise { font-size: .8rem; }
+.anhangzeile.bearbeiten { grid-template-columns: auto 1fr; }
+.anhangzeile.bearbeiten input { width: 100%; }
+.anhangzeile.bearbeiten .leiste { margin-top: .4rem; }
+.anhangknoepfe { display: flex; gap: .25rem; }
+.dropfeld { border: 2px dashed var(--linie); border-radius: var(--radius); padding: 1.6rem 1rem; text-align: center; cursor: pointer; color: var(--leise); }
+.dropfeld:hover, .dropfeld:focus-visible, .dropfeld.drueber { border-color: currentColor; background: var(--flaeche); }
+.iconknopf { display: inline-flex; align-items: center; justify-content: center; width: 2.4rem; height: 2.4rem; border-radius: 50%; border: 1px solid transparent; background: none; color: var(--leise); cursor: pointer; padding: 0; }
+.iconknopf svg { width: 1.15rem; height: 1.15rem; }
+.iconknopf:hover, .iconknopf:focus-visible { border-color: var(--linie); color: var(--akzent); }
+.iconknopf.gefahr:hover, .iconknopf.gefahr:focus-visible { color: var(--schlecht); }
+.unsichtbar { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

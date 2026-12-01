@@ -30,6 +30,7 @@ type Config struct {
 
 	HookTokenHeader string
 	HookMaxBytes    int64
+	AttachMaxBytes  int64 // größter Anhang einer Notiz (ANHANG_MAX_MB)
 	HookRatePerMin  int
 	HookCapture     bool // letzte Zustellung roh nach DATA_DIR/mitschnitt/<nutzer>/
 	MinFreeBytes    uint64
@@ -258,6 +259,7 @@ func FromValues(boot Bootstrap, lookup func(string) string) (*Config, error) {
 
 		HookTokenHeader: str("HOOK_TOKEN_HEADER", "X-Webhook-Token"),
 		HookMaxBytes:    int64(num("HOOK_MAX_MB", 25)) << 20,
+		AttachMaxBytes:  int64(num("ANHANG_MAX_MB", 25)) << 20,
 		HookRatePerMin:  num("HOOK_RATE_PER_MIN", 30),
 		HookCapture:     str("HOOK_MITSCHNITT", "inaktiv") == "aktiv",
 		MinFreeBytes:    uint64(num("MIN_FREE_MB", 500)) << 20,
@@ -400,6 +402,7 @@ func FromValues(boot Bootstrap, lookup func(string) string) (*Config, error) {
 // mit denen der Dienst nicht sinnvoll läuft (0 Versuche, 0 MB Aufnahme) oder überläuft.
 var intLimits = map[string][2]int{
 	"HOOK_MAX_MB":                {1, 2048},
+	"ANHANG_MAX_MB":              {1, 100},
 	"HOOK_RATE_PER_MIN":          {1, 10_000},
 	"RESEARCH_MAX_OUTPUT_TOKENS": {256, 200_000},
 	"TRASH_RETENTION_DAYS":       {1, 36_500},

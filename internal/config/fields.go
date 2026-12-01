@@ -97,6 +97,7 @@ var Fields = []Field{
 	{Key: "TRIGGER_DOUBLE", Group: "Pebble-App", Label: "Geste „Klick + Halten“", Help: "Was eine Aufnahme mit „Klick + Halten“ auslöst.", Kind: "choice", Default: "planung", Choices: []string{"diktat", "planung"}, Labels: triggerLabels},
 	{Key: "RING_CAPACITY_HOURS", Group: "Pebble-App", Label: "Kapazität eines Rings (Stunden Aufnahme)", Help: "Vorgabe für neue Ringe; Pebble nennt 12–15 Stunden. Warnungen bei 60, 80 und 95 %.", Kind: "int", Default: "12"},
 	{Key: "HOOK_MAX_MB", Group: "Pebble-App", Label: "Größte Aufnahme (MB)", Help: "Größere Aufnahmen weist der Webhook ab.", Kind: "int", Default: "25"},
+	{Key: "ANHANG_MAX_MB", Group: "Pebble-App", Label: "Größter Anhang (MB)", Help: "Größere Dateien nimmt die Web-App bzw. der MCP-Server als Anhang einer Notiz nicht an.", Kind: "int", Default: "25"},
 	{Key: "HOOK_RATE_PER_MIN", Group: "Pebble-App", Label: "Aufrufe je Minute", Help: "Höchstens so viele Webhook-Aufrufe je Minute; mehr werden abgewiesen (Schutz vor Missbrauch).", Kind: "int", Default: "30"},
 	{Key: "HOOK_MITSCHNITT", Group: "Pebble-App", Label: "Zustellungen mitschneiden", Help: "Nur zur Fehlersuche: jede Zustellung der Pebble-App liegt roh und unverschlüsselt in einem eigenen Ordner unter DATA_DIR/mitschnitt/<nutzer>/ (die letzten 200), mit allen Headern, Feldern und dem Audio. Ausschalten löscht die Mitschnitte bei der nächsten Zustellung.", Kind: "choice", Default: "inaktiv", Choices: []string{"aktiv", "inaktiv"}},
 

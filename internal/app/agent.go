@@ -372,6 +372,9 @@ func (a *App) directAction(j *store.Job, decision *noteDecision, date string) er
 	title := strings.Trim(strings.Join(words[:min(6, len(words))], " "), ".,;:!? ")
 	d := &Dictation{Titel: title, Art: "aktion", ArtKI: "aktion", TitelOffen: true, Entscheidung: decision, Notiz: strings.TrimSpace(j.Transcript),
 		Eckdaten: []Fact{}, Hinweise: []string{}, Punkte: []DictItem{}, Quellen: []Source{}}
+	if prev := parseDictation(j.Result); prev != nil {
+		d.Anhaenge = prev.Anhaenge
+	}
 	j.Title = title + " – " + date
 	j.JoplinID = store.DerivedID("diktat:" + j.ID)
 	setAppointment(j, nil)

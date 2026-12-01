@@ -4,6 +4,18 @@ Summarised notes for **beta** and **stable** releases. Each section lists only w
 
 A tag `vX.Y.Z-stable` (stable; before 1.33.5 `vX.Y.Z`) or `vX.Y.Z-beta` (beta) needs a section `## [X.Y.Z]` or `## [X.Y.Z-beta]` here; the release workflow uses it as the release notes.
 
+## [5.1.0] - 2026-12-01
+
+### Attachments
+- Any file (PDF, Word, …) up to 25 MB on a note, encrypted like images; limit under Status → Configuration (ANHANG_MAX_MB).
+- Note shows a list of links (new tab); page "Attachments" in the ⋯ menu: drop zone or file picker, rename, delete.
+- PDF, images, text, audio and video open in the browser; everything else downloads.
+- Kept in the trash, removed only when the note is deleted for good.
+
+### MCP
+- Edit notes and list items without AI: notiz_bearbeiten, punkt_bearbeiten, punkt_hinzufuegen, punkte_loeschen, notiz_loeschen.
+- Attachments: anhaenge, anhang_lesen, anhang_hinzufuegen (Base64 or URL), anhang_bearbeiten, anhaenge_loeschen.
+
 ## [5.0.0] - 2026-12-01
 
 ### Database

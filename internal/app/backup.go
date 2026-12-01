@@ -302,7 +302,7 @@ func writeArchive(b config.Bootstrap, path, snapDir string, meta backupMeta) (er
 		return err
 	}
 	if meta.Audio {
-		// Nur verschlüsselte Medien unter MEDIA_DIR/<id>/ (audio/ und bilder/) – Aufnahmen bis 2.x (Klartext am
+		// Nur verschlüsselte Medien unter MEDIA_DIR/<id>/ (audio/, bilder/ und anhaenge/) – Aufnahmen bis 2.x (Klartext am
 		// alten Ort) bleiben draußen, bis der Umzug sie verschlüsselt hat.
 		skipped := 0
 		for _, u := range meta.Users {
@@ -323,7 +323,7 @@ func writeArchive(b config.Bootstrap, path, snapDir string, meta backupMeta) (er
 					return err
 				}
 				if !mediaFileRe.MatchString("medien/" + filepath.ToSlash(rel)) {
-					skipped++ // nicht unter audio/ oder bilder/ (z. B. noch nicht umgezogen)
+					skipped++ // nicht unter audio/, bilder/ oder anhaenge/ (z. B. noch nicht umgezogen)
 					return nil
 				}
 				return addFile("medien/"+filepath.ToSlash(rel), p)

@@ -514,7 +514,9 @@ func (a *App) Cleanup() {
 	a.scanAudio()
 	a.removeEmptyDirs(a.audioRoot())
 	a.cleanImages()
+	a.cleanAttachments()
 	a.removeEmptyDirs(a.imageRoot())
+	a.removeEmptyDirs(a.attachRoot())
 }
 
 // waitForWhisper: Lädt das Whisper-Modell gerade (neu gewählt unter KI), wartet die Transkription ohne Fehlversuch;

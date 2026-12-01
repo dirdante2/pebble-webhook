@@ -540,6 +540,7 @@ const routen = [
   [/^\/eintrag\/([0-9a-f]+)$/, 'eintrag', zeigeEintrag],
   [/^\/eintrag\/([0-9a-f]+)\/umhaengen$/, 'umhaengen', zeigeUmhaengen],
   [/^\/eintrag\/([0-9a-f]+)\/wortlaut$/, 'wortlaut', zeigeWortlaut],
+  [/^\/eintrag\/([0-9a-f]+)\/anhaenge$/, 'anhaenge', zeigeAnhaenge],
   [/^\/eintrag\/([0-9a-f]+)\/anweisung$/, 'anweisung', (id) => eingabeVonAdresse(T`/eintrag/${id}`, () => eingabeAnweisung(id))],
   [/^\/eintrag\/([0-9a-f]+)\/liste$/, 'einsortieren', (id) => zeigeEinsortieren(id, 'eintrag')],
   [/^\/planung\/([0-9a-f]+)\/liste$/, 'einsortieren', (id) => zeigeEinsortieren(id, 'planung')],
@@ -2018,6 +2019,10 @@ function analyseHtml(e, aufnahme = '') {
   if (artikel.length) html += T`<div class="zustellfotos${artikel.length > 1 ? ' raster' : ''}">${artikel.map(kachel).join('')}</div>`;
   // Text: kurze KI-Fassung des Gesagten; ältere Einträge ohne diese Fassung zeigen hier das Transkript.
   html += block(tx('Text'), notizHtml(an?.notiz || e.transkript), 'notiz');
+  // Anhänge: nur die Liste der Links (öffnen im neuen Fenster); bearbeiten über Mehr → Anhänge (eigene Seite).
+  if (an?.anhaenge?.length) {
+    html += block(tx('Anhänge'), T`<ul class="anhaenge">${an.anhaenge.map((x) => T`<li><a href="${anhangUrl(e.id, x)}" target="_blank" rel="noopener">${esc(x.name)}</a> <span class="leise">${esc(dateiGroesse(x.groesse))}</span></li>`).join('')}</ul>`, 'anhaenge');
+  }
   // Fortsetzung einer früheren Notiz (von der KI erkannt): Verweis darauf.
   if (e.bezug) html += T`<p class="leise bezug">Fortsetzung von <a href="/eintrag/${e.bezug.id}">#${e.bezug.nr} ${esc(e.bezug.titel || '')}</a></p>`;
   if (!an) return html + aufnahme;
@@ -2088,6 +2093,7 @@ function eintragHtml(e, offline) {
   if (!p && e.modus === 'planung' && e.status === 'fehler' && e.transkript && !offline) mehr.push(punkt('a', T`href="/eintrag/${e.id}/umhaengen"`, tx('Umhängen')));
   if (e.modus === 'diktat' && !e.termin && fertig && !offline) mehr.push(punkt('a', T`href="/eintrag/${e.id}/liste"`, e.liste ? tx('Liste wechseln') : tx('In Liste')));
   if (mitTags && !offline) mehr.push(punkt('a', T`href="/tags/eintrag/${e.id}"`, tx('Tags ändern')));
+  if (e.modus === 'diktat' && !e.planung && fertig && e.analyse && !offline) mehr.push(punkt('a', T`href="/eintrag/${e.id}/anhaenge"`, tx('Anhänge')));
   if (e.loeschbar && !offline) mehr.push(punkt('b', 'data-akt="loeschen"', tx('In den Papierkorb'), ' gefahr'));
   html = detailKopf(e, e.titel, meta, haupt, mehr) + html;
   // Feste Reihenfolge: Eckdaten, Liste, Notiz, Aufnahme (Wortlaut eingeklappt), Hinweise, Links, Details eingeklappt.
@@ -2529,6 +2535,116 @@ function frageBegriffe(fragen, zurueck) {
       if (!offen.size) return geheZu(zurueck, true);
       male();
     } catch (x) { b.disabled = false; melde(x instanceof NetzFehler ? tx('Offline – nur mit Verbindung') : x.message); }
+  };
+}
+
+// ---------- Anhänge einer Notiz (eigene Seite): hochladen, umbenennen, löschen ----------
+
+// Der Dateiname am Ende ist nur für den Browser (Fenstertitel, Speichern unter); der Server liest ihn nicht.
+const anhangUrl = (id, x) => T`/api/eintraege/${id}/anhaenge/${encodeURIComponent(x.datei)}/${encodeURIComponent(x.name)}`;
+const dateiGroesse = (n) => (n >= 1048576 ? `${(n / 1048576).toLocaleString(LOCALE, { maximumFractionDigits: 1 })} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
+
+async function zeigeAnhaenge(id) {
+  const zurueck = T`/eintrag/${id}`;
+  let e = await api(T`/api/eintraege/${id}`);
+  let bearbeite = ''; // Datei, deren Name gerade geändert wird (eine zur Zeit)
+  // Je Datei eine Zeile: Art (Endung), Name als Link, Größe und Datum klein darunter, rechts Stift und Papierkorb.
+  // Umbenennen ersetzt den Namen in derselben Zeile durch ein Eingabefeld – der Name steht nie doppelt da.
+  const zeile = (x) => {
+    const endung = (x.name.match(/\.([A-Za-z0-9]{1,5})$/)?.[1] || '').toUpperCase() || '?';
+    const meta = T`<span class="leise">${esc(dateiGroesse(x.groesse))} · ${esc(zeit(x.zeit))}</span>`;
+    if (x.datei === bearbeite) {
+      return T`<li class="anhangzeile bearbeiten" data-datei="${esc(x.datei)}"><span class="anhangart" aria-hidden="true">${esc(endung)}</span>
+        <div class="anhangtext"><label class="unsichtbar" for="anhangname">Name</label><input type="text" id="anhangname" maxlength="120" value="${esc(x.name)}">
+          <div class="leiste"><button type="button" class="btn klein haupt" data-akt="umbenennen">Speichern</button><button type="button" class="btn klein" data-akt="abbrechen">Abbrechen</button></div></div></li>`;
+    }
+    return T`<li class="anhangzeile" data-datei="${esc(x.datei)}"><span class="anhangart" aria-hidden="true">${esc(endung)}</span>
+      <div class="anhangtext"><a href="${anhangUrl(id, x)}" target="_blank" rel="noopener">${esc(x.name)}</a>${meta}</div>
+      <div class="anhangknoepfe"><button type="button" class="iconknopf" data-akt="name-aendern" aria-label="Umbenennen" title="Umbenennen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button><button type="button" class="iconknopf gefahr" data-akt="anhang-loeschen" aria-label="Löschen" title="Löschen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button></div></li>`;
+  };
+  const male = () => {
+    const liste = e.analyse?.anhaenge || [];
+    // Hinzufügen oben (Nutzervorgabe), darunter die Liste.
+    seite.innerHTML = T`<h1>Anhänge</h1><p class="leise">${esc(e.titel || '')}</p>
+      <div class="dropfeld" id="dropfeld" role="button" tabindex="0">Dateien hierher ziehen oder antippen</div>
+      <input type="file" id="dateien" multiple hidden>
+      <p class="leise hilfe" id="hochladen-stand"></p>
+      ${liste.length ? T`<ul class="anhangliste">${liste.map(zeile).join('')}</ul>` : T('<p class="leise">Noch keine Anhänge.</p>')}
+      <div class="leiste"><a class="btn" href="${zurueck}">Zurück zur Notiz</a></div>`;
+    const feld = document.getElementById('dropfeld'), wahl = document.getElementById('dateien');
+    feld.onclick = () => wahl.click();
+    feld.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); wahl.click(); } };
+    wahl.onchange = () => hochladen([...wahl.files]);
+    feld.ondragover = (ev) => { ev.preventDefault(); feld.classList.add('drueber'); };
+    feld.ondragleave = () => feld.classList.remove('drueber');
+    feld.ondrop = (ev) => { ev.preventDefault(); feld.classList.remove('drueber'); hochladen([...ev.dataTransfer.files]); };
+    const eingabe = document.getElementById('anhangname');
+    if (eingabe) {
+      eingabe.focus();
+      eingabe.setSelectionRange(0, eingabe.value.replace(/\.[^.]*$/, '').length); // Name ohne Endung markiert
+      eingabe.onkeydown = (ev) => {
+        if (ev.key === 'Enter') seite.querySelector('[data-akt="umbenennen"]').click();
+        if (ev.key === 'Escape') { bearbeite = ''; male(); }
+      };
+    }
+  };
+  // Dateien nacheinander hochladen (je Datei eine Anfrage), danach die Liste neu zeichnen.
+  let laeuft = false;
+  const hochladen = async (dateien) => {
+    if (!dateien.length || laeuft) return;
+    laeuft = true;
+    const stand = document.getElementById('hochladen-stand');
+    let ok = 0;
+    try {
+      for (const [i, f] of dateien.entries()) {
+        stand.textContent = tx('Lade {0} von {1}: {2} …', i + 1, dateien.length, f.name);
+        const fd = new FormData();
+        fd.append('datei', f, f.name);
+        await api(T`/api/eintraege/${id}/anhaenge`, { method: 'POST', body: fd });
+        ok++;
+      }
+      melde(ok === 1 ? tx('Datei angehängt') : tx('{0} Dateien angehängt', ok));
+    } catch (f) {
+      melde(f.message);
+    } finally {
+      laeuft = false;
+      await neu().catch(() => {});
+    }
+  };
+  const neu = async () => { e = await api(T`/api/eintraege/${id}`); male(); };
+  male();
+  seite.onclick = async (ev) => {
+    const b = ev.target.closest('button');
+    if (!b) return;
+    const li = b.closest('[data-datei]');
+    const datei = li?.dataset.datei;
+    try {
+      if (b.dataset.akt === 'name-aendern') {
+        bearbeite = datei;
+        male();
+      } else if (b.dataset.akt === 'abbrechen') {
+        bearbeite = '';
+        male();
+      } else if (b.dataset.akt === 'umbenennen') {
+        const name = li.querySelector('input').value.trim();
+        if (!name) return;
+        b.disabled = true;
+        await api(T`/api/eintraege/${id}/anhaenge/${encodeURIComponent(datei)}`, { method: 'PUT', body: { name } });
+        bearbeite = '';
+        melde(tx('Name gespeichert'));
+        await neu();
+      } else if (b.dataset.akt === 'anhang-loeschen') {
+        const name = li.querySelector('a').textContent;
+        if (!confirm(tx('„{0}“ endgültig löschen?', name))) return;
+        b.disabled = true;
+        await api(T`/api/eintraege/${id}/anhaenge/${encodeURIComponent(datei)}`, { method: 'DELETE' });
+        melde(tx('Anhang gelöscht'));
+        await neu();
+      }
+    } catch (f) {
+      melde(f.message);
+      await neu().catch(() => {});
+    }
   };
 }
 
@@ -4373,7 +4489,7 @@ async function zeigeErsteinrichtung() {
       <fieldset><legend>Fristen</legend>${felder(['TRASH_RETENTION_DAYS', 'EMPTY_RETENTION_HOURS', 'PLANNING_AUTOCLOSE_DAYS'])}</fieldset>
       ${ki.zugaenge.some((z) => art(z)?.cloud) ? T`<fieldset><legend>${tx('KI-Kosten')}</legend>${felder(['USER_DAILY_LIMIT_USD'])}</fieldset>` : ''}
       ${erweitert(felder(['LIST_DONE_ACTIVE_MINUTES', 'VISIT_GAP_MINUTES', 'NOTE_CONTEXT_MINUTES', 'HISTORY_MIN_ENTRIES', 'MEMORY_TRAIN_ENTRIES', 'MEMORY_REJECTED']), tx('Anzeige und Gedächtnis'))}
-      ${erweitert(felder(['TRIGGER_SINGLE', 'TRIGGER_DOUBLE', 'RING_CAPACITY_HOURS', 'MAX_ATTEMPTS', 'MIN_FREE_MB', 'HOOK_MAX_MB', 'HOOK_RATE_PER_MIN']), tx('Pebble-App und Grenzwerte'))}`,
+      ${erweitert(felder(['TRIGGER_SINGLE', 'TRIGGER_DOUBLE', 'RING_CAPACITY_HOURS', 'MAX_ATTEMPTS', 'MIN_FREE_MB', 'HOOK_MAX_MB', 'ANHANG_MAX_MB', 'HOOK_RATE_PER_MIN']), tx('Pebble-App und Grenzwerte'))}`,
 
     updates: () => T`<fieldset><legend>Updates</legend>
         ${F.AUTO_UPDATE ? T`${feld('AUTO_UPDATE', { label: tx('Updates automatisch installieren') })}${erweitert(felder(['AUTO_UPDATE_TIME']))}`

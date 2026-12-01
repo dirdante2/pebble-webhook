@@ -9,6 +9,17 @@ Version numbers X.Y.Z:
 
 Own builds show X.Y.Z.A: **A** is a local build counter (one per deployed change, starting at 1 for every new X.Y.Z); it never appears in Git or releases, so one version can collect several changes.
 
+## [5.1.0] - 2026-12-01
+
+### Added
+- Attachments on notes: any file up to 25 MB (setting ANHANG_MAX_MB), stored encrypted like images.
+- Note view lists attachments as links (open in new tab); page "Attachments" via the ⋯ menu with drop zone, rename, delete.
+- MCP: anhaenge, anhang_lesen, anhang_hinzufuegen (Base64 or URL), anhang_bearbeiten, anhaenge_loeschen.
+- MCP: notiz_bearbeiten, punkt_bearbeiten, punkt_hinzufuegen, punkte_loeschen, notiz_loeschen – no AI, answer shows stored values.
+
+### Changed
+- Attachments stay in the trash; files are deleted only when the note is deleted for good.
+
 ## [5.0.0] - 2026-12-01
 
 ### Changed

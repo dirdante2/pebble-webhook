@@ -605,6 +605,7 @@ func renderDictation(j *store.Job) string {
 		fmt.Fprintf(&b, "%s\n\n", strings.TrimSpace(j.Transcript))
 		writeTrailers(&b, d.Medien)
 		writeSources(&b, d.Quellen)
+		writeAttachments(&b, d.Anhaenge)
 	} else {
 		fmt.Fprintf(&b, "%s\n\n", strings.TrimSpace(j.Transcript))
 	}

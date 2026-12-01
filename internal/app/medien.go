@@ -383,20 +383,27 @@ func (a *App) saveImage(data []byte) (string, error) {
 	b := make([]byte, 16)
 	rand.Read(b)
 	name := time.Now().Format("200601") + "-" + hex.EncodeToString(b) + "." + kind
-	path := a.imagePath(name)
+	if err := a.writeSealed(a.imagePath(name), name, data); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// writeSealed legt data verschlüsselt (Name als Zusatzdaten) unter path ab: erst .tmp, dann umbenennen.
+func (a *App) writeSealed(path, name string, data []byte) error {
 	if a.audioKey != nil {
 		var err error
 		if data, err = schluessel.SealAudio(a.audioKey, name, data); err != nil {
-			return "", err
+			return err
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return "", err
+		return err
 	}
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
 	if err != nil {
-		return "", err
+		return err
 	}
 	_, err = f.Write(data)
 	if err == nil {
@@ -410,9 +417,8 @@ func (a *App) saveImage(data []byte) (string, error) {
 	}
 	if err != nil {
 		os.Remove(tmp)
-		return "", err
 	}
-	return name, nil
+	return err
 }
 
 // readImage liest und entschlüsselt ein Bild.

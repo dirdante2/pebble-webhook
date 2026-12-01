@@ -2472,6 +2472,24 @@ func (s *Store) AudioJobs() ([]*Job, error) {
 
 // MediaTexts: Auswertungen und Planungsstände (auch im Papierkorb und ältere Runden), die Bilder nennen – zum
 // Aufräumen von Bildern, auf die nichts mehr zeigt.
+// AttachmentTexts: Auswertungen mit Anhängen (auch im Papierkorb), für das Aufräumen verwaister Dateien.
+func (s *Store) AttachmentTexts() ([]string, error) {
+	rows, err := s.DB.Query(`SELECT result FROM jobs WHERE result LIKE '%"datei":"%'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) MediaTexts() ([]string, error) {
 	rows, err := s.DB.Query(`SELECT result FROM jobs WHERE result LIKE '%"bild":"%' UNION ALL SELECT plan FROM plannings WHERE plan LIKE '%"bild":"%'`)
 	if err != nil {

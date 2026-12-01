@@ -69,6 +69,11 @@ func (s *System) Handler() http.Handler {
 	mux.HandleFunc("GET /api/eintraege/{id}", m((*App).handleJob))
 	mux.HandleFunc("GET /api/eintraege/{id}/audio", u((*App).handleAudio))
 	mux.HandleFunc("GET /api/bilder/{name}", u((*App).handleImage))
+	mux.HandleFunc("GET /api/eintraege/{id}/anhaenge/{datei}", u((*App).handleAttachment))
+	mux.HandleFunc("GET /api/eintraege/{id}/anhaenge/{datei}/{name}", u((*App).handleAttachment)) // Name nur für Titel und Speichern im Browser
+	mux.HandleFunc("POST /api/eintraege/{id}/anhaenge", u((*App).handleAttachmentUpload))
+	mux.HandleFunc("PUT /api/eintraege/{id}/anhaenge/{datei}", u((*App).handleAttachmentRename))
+	mux.HandleFunc("DELETE /api/eintraege/{id}/anhaenge/{datei}", u((*App).handleAttachmentDelete))
 	mux.HandleFunc("POST /api/eintraege/{id}/neustart", u((*App).handleRestart))
 	mux.HandleFunc("POST /api/eintraege/{id}/umhaengen", u((*App).handleReassign))
 	mux.HandleFunc("POST /api/eintraege/{id}/liste", m((*App).handleJobToList))

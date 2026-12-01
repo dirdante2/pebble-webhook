@@ -134,7 +134,7 @@ func (a *App) analyseMail(ctx context.Context, j *store.Job) (handled bool, err 
 	var notes, facts []string
 	d := Dictation{Art: "sendung", Eckdaten: []Fact{}, Hinweise: []string{}, Punkte: []DictItem{}, Quellen: []Source{}, Fragen: []Question{}}
 	if prev := parseDictation(j.Result); prev != nil {
-		d.Mail = prev.Mail
+		d.Mail, d.Anhaenge = prev.Mail, prev.Anhaenge
 	}
 	for _, p := range pkgs {
 		sh, note, err := a.applyPackage(ctx, j, p, mailAt)

@@ -101,6 +101,8 @@ type App struct {
 
 	streams audioStreams // vorab geschickte Teile laufender Aufnahmen aus der Web-App
 
+	attachMu sync.Mutex // Anhänge einer Notiz ändern (Lesen, Ändern, Speichern der Auswertung ohne Lücke)
+
 	mailMu sync.Mutex // ein Abruf des Postfachs zur Zeit (Worker oder „Jetzt abrufen“)
 
 	webhookMu sync.Mutex // Liste, Stand und Ereignis-Kennungen der Webhooks (kv)
