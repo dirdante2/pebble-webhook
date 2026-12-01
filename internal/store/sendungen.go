@@ -166,12 +166,12 @@ func NormTracking(s string) string {
 const shipCols = `id, merchant, order_no, carrier, tracking_no, items, status, status_text, status_at, expected_at, unclear,
 	status_source, done_at, created_at, updated_at, deleted_at, job_id, address, drop_place`
 
-// shipFrom: Sendungen mit Erledigt und Papierkorb ihrer Notiz (ohne Notiz – vor dem Nachtrag – die eigenen Spalten;
-// Notiz endgültig gelöscht = gelöscht).
+// shipFrom: Sendungen mit Erledigt und Papierkorb ihrer Notiz (ohne Notiz – vor dem Nachtrag – die eigenen Spalten).
+// Mit der Notiz geht die Sendung endgültig (Fremdschlüssel), job_id zeigt also immer auf eine vorhandene Notiz.
 const shipFrom = `(SELECT s.id, s.merchant, s.order_no, s.carrier, s.tracking_no, s.items, s.status, s.status_text, s.status_at,
-	s.expected_at, s.unclear, s.status_source, s.created_at, s.updated_at, s.job_id, s.address, s.drop_place,
-	CASE WHEN s.job_id = '' THEN s.done_at ELSE COALESCE(j.erledigt_at, 0) END AS done_at,
-	CASE WHEN s.job_id = '' THEN s.deleted_at ELSE COALESCE(j.deleted_at, 1) END AS deleted_at
+	s.expected_at, s.unclear, s.status_source, s.created_at, s.updated_at, COALESCE(s.job_id, '') AS job_id, s.address, s.drop_place,
+	CASE WHEN s.job_id IS NULL THEN s.done_at ELSE j.erledigt_at END AS done_at,
+	CASE WHEN s.job_id IS NULL THEN s.deleted_at ELSE j.deleted_at END AS deleted_at
 	FROM shipments s LEFT JOIN jobs j ON j.id = s.job_id) x`
 
 func scanShipment(sc interface{ Scan(...any) error }) (*Shipment, error) {
@@ -236,7 +236,7 @@ func (s *Store) ShipmentsOfJob(jobID string) ([]*Shipment, error) {
 
 // ShipmentsWithoutJob: Sendungen vor Stand 6, noch ohne Notiz (auch gelöschte).
 func (s *Store) ShipmentsWithoutJob() ([]*Shipment, error) {
-	return s.queryShipments(`WHERE job_id = '' ORDER BY created_at`)
+	return s.queryShipments(`WHERE job_id = '' ORDER BY created_at`) // job_id aus shipFrom: '' = NULL
 }
 
 // ShipmentsByOrder: sichtbare Sendungen einer Bestellnummer (ohne Groß-/Kleinschreibung), älteste zuerst.
@@ -273,7 +273,7 @@ func (s *Store) SaveShipment(sh *Shipment) error {
 		status_source=excluded.status_source, updated_at=excluded.updated_at, job_id=excluded.job_id,
 		address=excluded.address, drop_place=excluded.drop_place`,
 		sh.ID, sh.Merchant, sh.OrderNo, sh.Carrier, sh.TrackingNo, string(items), sh.Status, sh.StatusText, sh.StatusAt,
-		sh.ExpectedAt, sh.Unclear, sh.StatusSource, sh.CreatedAt, sh.UpdatedAt, sh.JobID, sh.Address, sh.DropPlace)
+		sh.ExpectedAt, sh.Unclear, sh.StatusSource, sh.CreatedAt, sh.UpdatedAt, Ref(sh.JobID), sh.Address, sh.DropPlace)
 	if err == nil {
 		err = syncArt(s.DB, sh.JobID)
 	}
@@ -283,7 +283,7 @@ func (s *Store) SaveShipment(sh *Shipment) error {
 // RemoveShipment entfernt eine Sendung ganz (leerer Platzhalter nach einer Teillieferung).
 func (s *Store) RemoveShipment(id string) error {
 	var job string
-	s.DB.QueryRow(`SELECT job_id FROM shipments WHERE id = ?`, id).Scan(&job)
+	s.DB.QueryRow(`SELECT COALESCE(job_id, '') FROM shipments WHERE id = ?`, id).Scan(&job)
 	_, err := s.DB.Exec(`DELETE FROM shipments WHERE id = ?`, id)
 	if err == nil {
 		err = syncArt(s.DB, job)
@@ -291,21 +291,15 @@ func (s *Store) RemoveShipment(id string) error {
 	return err
 }
 
-// PurgeOrphanShipments entfernt Sendungen, deren Notiz endgültig gelöscht ist.
-func (s *Store) PurgeOrphanShipments() error {
-	_, err := s.DB.Exec(`DELETE FROM shipments WHERE job_id != '' AND job_id NOT IN (SELECT id FROM jobs)`)
-	return err
-}
-
 // SetJobParent hängt eine Notiz an eine andere (Folgemail an die Notiz ihrer Sendung); "" löst sie wieder.
 func (s *Store) SetJobParent(id, parent string) error {
-	_, err := s.DB.Exec(`UPDATE jobs SET parent_id = ?, updated_at = ? WHERE id = ?`, parent, Now(), id)
+	_, err := s.DB.Exec(`UPDATE jobs SET parent_id = ?, updated_at = ? WHERE id = ?`, Ref(parent), Now(), id)
 	return err
 }
 
 // JobParent: Notiz, an der diese hängt; "" = eigenständig.
 func (s *Store) JobParent(id string) (p string) {
-	s.DB.QueryRow(`SELECT parent_id FROM jobs WHERE id = ?`, id).Scan(&p)
+	s.DB.QueryRow(`SELECT COALESCE(parent_id, '') FROM jobs WHERE id = ?`, id).Scan(&p)
 	return p
 }
 
@@ -335,7 +329,7 @@ func (s *Store) InsertMail(m *Mail) (created bool, err error) {
 		m.State = "neu"
 	}
 	res, err := s.DB.Exec(`INSERT OR IGNORE INTO mails (message_id, uid, sender, subject, received_at, job_id, shipment_id, state, error, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`, m.MessageID, m.UID, m.Sender, m.Subject, m.ReceivedAt, m.JobID, m.ShipmentID, m.State, m.Error, m.CreatedAt)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`, m.MessageID, m.UID, m.Sender, m.Subject, m.ReceivedAt, Ref(m.JobID), Ref(m.ShipmentID), m.State, m.Error, m.CreatedAt)
 	if err != nil {
 		return false, err
 	}
@@ -360,8 +354,8 @@ func (s *Store) MailsOfShipment(id string) ([]*Mail, error) {
 
 // SetMailResult: Stand nach der Auswertung (erste betroffene Sendung, ok/fehler).
 func (s *Store) SetMailResult(jobID, shipmentID, state, errText string) error {
-	_, err := s.DB.Exec(`UPDATE mails SET shipment_id = CASE WHEN ? != '' THEN ? ELSE shipment_id END, state = ?, error = ? WHERE job_id = ?`,
-		shipmentID, shipmentID, state, errText, jobID)
+	_, err := s.DB.Exec(`UPDATE mails SET shipment_id = COALESCE(?, shipment_id), state = ?, error = ? WHERE job_id = ?`,
+		Ref(shipmentID), state, errText, jobID)
 	return err
 }
 
@@ -382,12 +376,12 @@ func (s *Store) MailByID(id string) (*Mail, error) {
 
 // SetMailJob hängt eine Mail an eine (neue) Notiz und setzt ihren Stand (Werbung doch übernommen).
 func (s *Store) SetMailJob(id, jobID, state string) error {
-	_, err := s.DB.Exec(`UPDATE mails SET job_id = ?, state = ?, error = '' WHERE message_id = ?`, jobID, state, id)
+	_, err := s.DB.Exec(`UPDATE mails SET job_id = ?, state = ?, error = '' WHERE message_id = ?`, Ref(jobID), state, id)
 	return err
 }
 
 func (s *Store) queryMails(q string, args ...any) ([]*Mail, error) {
-	rows, err := s.DB.Query(`SELECT message_id, uid, sender, subject, received_at, job_id, shipment_id, state, error, created_at FROM mails `+q, args...)
+	rows, err := s.DB.Query(`SELECT message_id, uid, sender, subject, received_at, COALESCE(job_id, ''), COALESCE(shipment_id, ''), state, error, created_at FROM mails `+q, args...)
 	if err != nil {
 		return nil, err
 	}

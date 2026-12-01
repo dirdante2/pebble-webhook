@@ -98,8 +98,6 @@ func (a *App) mailSync(ctx context.Context) mailState {
 	if err := a.DB.Set(mailKeyState, string(data)); err != nil {
 		logf("Mail-Eingang: Stand: %v", err)
 	}
-	// Sendungen endgültig gelöschter Notizen entfernen.
-	a.DB.PurgeOrphanShipments()
 	a.hub.send("sendungen")
 	return st
 }

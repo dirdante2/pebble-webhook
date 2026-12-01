@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 // sysMigrations: Schritte für system.db nach demselben Stand wie migrations (Index i hebt von i auf i+1); nil =
 // in diesem Schritt ändert sich system.db nicht.
 var sysMigrations = map[int]func(*sql.Tx) error{
-	1: func(tx *sql.Tx) error { _, err := tx.Exec(systemSchema); return err }, // Stand 2 (3.0.0)
+	1:  func(tx *sql.Tx) error { _, err := tx.Exec(systemSchema); return err }, // Stand 2 (3.0.0)
+	10: sysForeignKeyStep,                                                      // Stand 11 (5.0.0): echte Fremdschlüssel (Anmeldung und Zugänge → Nutzer)
 }
 
 // Rollen.
@@ -493,11 +494,9 @@ func (s *System) DeleteUser(id int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, q := range []string{`DELETE FROM sessions WHERE user_id = ?`, `DELETE FROM passkeys WHERE user_id = ?`,
-		`DELETE FROM enroll_tokens WHERE user_id = ?`, `DELETE FROM user_tokens WHERE user_id = ?`, `DELETE FROM users WHERE id = ?`} {
-		if _, err := tx.Exec(q, id); err != nil {
-			return err
-		}
+	// Sitzungen, Passkeys, Einmal-Links und Zugänge gehen per Fremdschlüssel mit (ON DELETE CASCADE).
+	if _, err := tx.Exec(`DELETE FROM users WHERE id = ?`, id); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM kv WHERE k = ?`, codeSincePrefix+fmt.Sprint(id)); err != nil {
 		return err
@@ -642,14 +641,14 @@ func (s *System) NewEnrollToken(e Enroll, ttl time.Duration) (string, error) {
 	}
 	token := NewID() + NewID()
 	_, err := s.DB.Exec(`INSERT INTO enroll_tokens (token_hash, user_id, purpose, name, role, expires_at) VALUES (?,?,?,?,?,?)`,
-		Hash(token), e.UserID, e.Purpose, e.Name, e.Role, time.Now().Add(ttl).UnixMilli())
+		Hash(token), RefNr(e.UserID), e.Purpose, e.Name, e.Role, time.Now().Add(ttl).UnixMilli())
 	return token, err
 }
 
 func (s *System) EnrollToken(token string) (*Enroll, bool) {
 	var e Enroll
 	var exp int64
-	if err := s.DB.QueryRow(`SELECT user_id, purpose, name, role, expires_at FROM enroll_tokens WHERE token_hash = ?`, Hash(token)).
+	if err := s.DB.QueryRow(`SELECT COALESCE(user_id, 0), purpose, name, role, expires_at FROM enroll_tokens WHERE token_hash = ?`, Hash(token)).
 		Scan(&e.UserID, &e.Purpose, &e.Name, &e.Role, &exp); err != nil || exp < Now() {
 		return nil, false
 	}
@@ -739,7 +738,7 @@ func (s *System) RotateInvite(id string) (string, bool) {
 	defer tx.Rollback()
 	var e Enroll
 	var exp int64
-	if err := tx.QueryRow(`SELECT user_id, purpose, name, role, expires_at FROM enroll_tokens WHERE token_hash = ?`, h).
+	if err := tx.QueryRow(`SELECT COALESCE(user_id, 0), purpose, name, role, expires_at FROM enroll_tokens WHERE token_hash = ?`, h).
 		Scan(&e.UserID, &e.Purpose, &e.Name, &e.Role, &exp); err != nil {
 		return "", false
 	}
@@ -750,7 +749,7 @@ func (s *System) RotateInvite(id string) (string, bool) {
 	}
 	token := NewID() + NewID()
 	if _, err := tx.Exec(`INSERT INTO enroll_tokens (token_hash, user_id, purpose, name, role, expires_at) VALUES (?,?,?,?,?,?)`,
-		Hash(token), e.UserID, e.Purpose, e.Name, e.Role, exp); err != nil {
+		Hash(token), RefNr(e.UserID), e.Purpose, e.Name, e.Role, exp); err != nil {
 		return "", false
 	}
 	return token, tx.Commit() == nil

@@ -4,6 +4,15 @@ Summarised notes for **beta** and **stable** releases. Each section lists only w
 
 A tag `vX.Y.Z-stable` (stable; before 1.33.5 `vX.Y.Z`) or `vX.Y.Z-beta` (beta) needs a section `## [X.Y.Z]` or `## [X.Y.Z-beta]` here; the release workflow uses it as the release notes.
 
+## [5.0.0] - 2026-12-01
+
+### Database
+- Real foreign keys between all tables (schema 11); going back only via backup.
+- Leftovers cleaned on update: list items without note or list, references to deleted notes.
+
+### Fixed
+- List items of notes in the trash no longer show in lists.
+
 ## [4.11.0] - 2026-11-30
 
 ### Optional features

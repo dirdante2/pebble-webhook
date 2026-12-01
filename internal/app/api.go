@@ -811,6 +811,17 @@ func (a *App) detach(planningID string, trashAt int64) error {
 		if err := a.DB.DeleteItemsOf("", planningID); err != nil {
 			return err
 		}
+		// Einzeln gelöschte Runden im Papierkorb gehören zur Planung und gehen mit ihr (samt Aufnahme): ohne Planung
+		// ließen sie sich nicht wiederherstellen, und der Fremdschlüssel (RESTRICT) hält die Planung sonst fest.
+		left, err := a.DB.AllRounds(planningID)
+		if err != nil {
+			return err
+		}
+		for _, r := range left {
+			if err := a.removeJob(r); err != nil {
+				return err
+			}
+		}
 		if p.JoplinPushedAt != 0 {
 			if err := a.DB.AddJoplinDelete(p.JoplinID); err != nil {
 				return err

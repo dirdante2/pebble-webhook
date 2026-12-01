@@ -149,7 +149,8 @@ func migrateLegacy(boot config.Bootstrap) error {
 		`INSERT INTO passkeys (id, user_id, name, credential, created_at, last_used_at) VALUES (?,?,?,?,?,?)`, 6); err != nil {
 		return fmt.Errorf("Passkeys: %w", err)
 	}
-	if err := copyRows(old, sys, `SELECT token_hash, 1, passkey_id, created_at, expires_at FROM sessions`,
+	// Sitzungen eines entfernten Passkeys gelten nicht mehr (Fremdschlüssel auf passkeys).
+	if err := copyRows(old, sys, `SELECT token_hash, 1, passkey_id, created_at, expires_at FROM sessions WHERE passkey_id IN (SELECT id FROM passkeys)`,
 		`INSERT INTO sessions (token_hash, user_id, passkey_id, created_at, expires_at) VALUES (?,?,?,?,?)`, 5); err != nil {
 		return fmt.Errorf("Sitzungen: %w", err)
 	}
@@ -282,12 +283,18 @@ func copyRows(from *store.Store, to *store.System, query, insert string, cols in
 	return rows.Err()
 }
 
-// compareCounts: jede Tabelle der Nutzerdaten hat nach dem Umzug so viele Zeilen wie vorher.
+// compareCounts: jede Tabelle der Nutzerdaten hat nach dem Umzug so viele Zeilen wie vorher. Listenpunkte ohne Liste,
+// Notiz oder Planung räumt der Schritt zu den Fremdschlüsseln (Stand 11) weg; sie zählen vorher nicht mit.
 func compareCounts(old, now *store.Store) error {
 	for _, t := range []string{"jobs", "plannings", "lists", "list_items", "list_groups", "memory", "rings", "ring_recordings",
 		"push_subs", "joplin_deletes"} {
 		var a, b int
-		if err := old.DB.QueryRow(`SELECT COUNT(*) FROM ` + t).Scan(&a); err != nil {
+		from := t
+		if t == "list_items" {
+			from = `list_items WHERE list_id IN (SELECT id FROM lists) AND (job_id = '' OR job_id IN (SELECT id FROM jobs))
+				AND (planning_id = '' OR planning_id IN (SELECT id FROM plannings))`
+		}
+		if err := old.DB.QueryRow(`SELECT COUNT(*) FROM ` + from).Scan(&a); err != nil {
 			return fmt.Errorf("%s: %w", t, err)
 		}
 		if err := now.DB.QueryRow(`SELECT COUNT(*) FROM ` + t).Scan(&b); err != nil {

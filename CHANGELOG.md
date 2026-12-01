@@ -9,6 +9,17 @@ Version numbers X.Y.Z:
 
 Own builds show X.Y.Z.A: **A** is a local build counter (one per deployed change, starting at 1 for every new X.Y.Z); it never appears in Git or releases, so one version can collect several changes.
 
+## [5.0.0] - 2026-12-01
+
+### Changed
+- Database schema 11: real foreign keys between all tables; "no reference" is NULL. Going back only via backup.
+- Deleting a note, list or user removes its dependent rows in the database (items, appointments, shipments, logins).
+- Startup check: foreign keys and list items of deleted notes.
+
+### Fixed
+- List item of a note deleted while the AI was still sorting stayed visible in its list.
+- Planning with rounds in the trash could not be removed once its last visible round was gone.
+
 ## [4.11.0] - 2026-11-30
 
 ### New

@@ -40,7 +40,8 @@ func openSQLite(path string, key []byte, readonly bool) (*sql.DB, error) {
 	if readonly {
 		params.Set("mode", "ro")
 	}
-	pragmas := "PRAGMA busy_timeout=10000; PRAGMA temp_store=memory;"
+	// foreign_keys: im Treiber schon Vorgabe, hier ausdrücklich – jede Verbindung prüft die Fremdschlüssel (ab Stand 11).
+	pragmas := "PRAGMA busy_timeout=10000; PRAGMA temp_store=memory; PRAGMA foreign_keys=ON;"
 	if !readonly {
 		pragmas += " PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;"
 	} else {

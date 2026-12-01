@@ -112,7 +112,7 @@ type AgentEvent struct {
 	CreatedAt   int64
 }
 
-const agentTaskCols = `id, job_id, text, state, result, error, cost, cancel_at, created_at, started_at, finished_at`
+const agentTaskCols = `id, COALESCE(job_id, ''), text, state, result, error, cost, cancel_at, created_at, started_at, finished_at`
 
 func scanAgentTask(sc interface{ Scan(...any) error }) (*AgentTask, error) {
 	t := &AgentTask{}
@@ -131,7 +131,7 @@ func scanAgentEvent(sc interface{ Scan(...any) error }) (*AgentEvent, error) {
 // InsertAgentTask legt einen Auftrag an; mit Notiz wird diese zur Art Aktion.
 func (s *Store) InsertAgentTask(t *AgentTask) error {
 	if _, err := s.DB.Exec(`INSERT INTO agent_tasks (id, job_id, text, state, created_at) VALUES (?, ?, ?, ?, ?)`,
-		t.ID, t.JobID, t.Text, t.State, t.CreatedAt); err != nil {
+		t.ID, Ref(t.JobID), t.Text, t.State, t.CreatedAt); err != nil {
 		return err
 	}
 	return syncArt(s.DB, t.JobID)
@@ -151,8 +151,8 @@ func (s *Store) AgentTasks(since int64, limit int) ([]*AgentTask, error) {
 	return s.agentTasksWhere(`created_at >= ? ORDER BY created_at DESC LIMIT ?`, since, limit)
 }
 
-// PruneAgent löscht Protokolle beendeter Aufträge, die vor before endeten, und Aufträge ohne (noch vorhandene)
-// Notiz. Aufträge einer Notiz bleiben als Zeile (Auftrag, Ergebnis): an ihnen hängt die Art Aktion der Notiz.
+// PruneAgent löscht Protokolle beendeter Aufträge, die vor before endeten, und Aufträge ohne Notiz (nie eine gehabt
+// oder endgültig gelöscht: der Fremdschlüssel setzt job_id dann auf NULL). Aufträge einer Notiz bleiben als Zeile (Auftrag, Ergebnis): an ihnen hängt die Art Aktion der Notiz.
 func (s *Store) PruneAgent(before int64) (events, tasks int64, err error) {
 	res, err := s.DB.Exec(`DELETE FROM agent_events WHERE task_id IN (SELECT id FROM agent_tasks
  WHERE state IN ('fertig', 'fehler', 'abgebrochen') AND finished_at > 0 AND finished_at < ?)`, before)
@@ -161,7 +161,7 @@ func (s *Store) PruneAgent(before int64) (events, tasks int64, err error) {
 	}
 	events, _ = res.RowsAffected()
 	res, err = s.DB.Exec(`DELETE FROM agent_tasks WHERE state IN ('fertig', 'fehler', 'abgebrochen') AND finished_at > 0
- AND finished_at < ? AND (job_id = '' OR job_id NOT IN (SELECT id FROM jobs))`, before)
+ AND finished_at < ? AND job_id IS NULL`, before)
 	if err != nil {
 		return events, 0, err
 	}
