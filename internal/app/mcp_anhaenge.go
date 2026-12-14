@@ -133,12 +133,14 @@ func (a *App) mcpAttach(name string, raw json.RawMessage) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		a.markChanged(j.ID)
 		return a.Tf("Angehängt an #%d:", j.Nr) + "\n" + a.mcpAttachLine(j.ID, *att), nil
 	case "anhang_bearbeiten":
 		att, err := a.renameAttachment(j.ID, strings.TrimSpace(in.Anhang), in.Name)
 		if err != nil {
 			return "", err
 		}
+		a.markChanged(j.ID)
 		return a.Tf("Gespeichert an #%d:", j.Nr) + "\n" + a.mcpAttachLine(j.ID, *att), nil
 	case "anhaenge_loeschen":
 		if len(in.Anhaenge) == 0 {
@@ -148,6 +150,7 @@ func (a *App) mcpAttach(name string, raw json.RawMessage) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		a.markChanged(j.ID)
 		var b strings.Builder
 		for _, x := range gone {
 			fmt.Fprintf(&b, a.T("gelöscht: [%s] %s\n"), x.Datei, x.Name)

@@ -4,6 +4,21 @@ Summarised notes for **beta** and **stable** releases. Each section lists only w
 
 A tag `vX.Y.Z-stable` (stable; before 1.33.5 `vX.Y.Z`) or `vX.Y.Z-beta` (beta) needs a section `## [X.Y.Z]` or `## [X.Y.Z-beta]` here; the release workflow uses it as the release notes.
 
+## [5.2.0] - 2026-12-14
+
+### Mail
+- Every mail is read; personal senders and forwarded mails (Fwd:/WG:) are never dropped as ads, the AI sorts out the rest.
+
+### New and unread
+- Changes by system, AI or MCP make a note unread again and put it under "New"; "New" shows only open entries.
+- Shipments become new again on a new status or delivery day.
+
+### Shipments
+- City of the delivery address as tag on the note, also for existing shipments; shown after list items.
+
+### Other
+- Category "Audiobook"; spoken notes under two words are misfires without AI.
+
 ## [5.1.0] - 2026-12-01
 
 ### Attachments

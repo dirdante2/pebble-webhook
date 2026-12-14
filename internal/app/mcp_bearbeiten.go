@@ -207,6 +207,7 @@ func (a *App) mcpEditNote(ref string, title, text *string) (string, error) {
 	if err := a.mcpSaveNote(j, d); err != nil {
 		return "", a.Errorf("Datenbankfehler")
 	}
+	a.markChanged(j.ID)
 	saved, err := a.DB.Job(j.ID)
 	if err != nil {
 		return "", a.Errorf("Datenbankfehler")
@@ -270,6 +271,7 @@ func (a *App) mcpEditItem(ref, text string) (string, error) {
 		return "", a.Errorf("Datenbankfehler")
 	}
 	a.mcpSyncDict(m.item.JobID, m.item.Text, text)
+	a.markItemChanged(m.item)
 	a.listChanged(m.list.ID)
 	if m.item.JobID != "" {
 		a.changed(m.item.JobID)
@@ -318,6 +320,7 @@ func (a *App) mcpDeleteItems(refs []string) (string, error) {
 			continue
 		}
 		a.mcpSyncDict(m.item.JobID, m.item.Text, "")
+		a.markItemChanged(m.item)
 		fmt.Fprintf(&b, a.T("gelöscht: #%s %s\n"), m.ref, m.item.Text)
 		if id := m.item.JobID + m.item.PlanningID; id != "" && !jobs[id] {
 			jobs[id] = true
@@ -411,6 +414,7 @@ func (a *App) mcpAddItem(ref, text, listRef string) (string, error) {
 	if err := a.mcpSaveNote(j, d); err != nil {
 		return "", a.Errorf("Datenbankfehler")
 	}
+	a.markChanged(j.ID)
 	_, items, err := a.mcpItems()
 	if err != nil {
 		return "", a.Errorf("Datenbankfehler")

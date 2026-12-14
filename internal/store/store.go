@@ -190,6 +190,9 @@ type Job struct {
 	Empty            bool  // keine Sprache erkannt (Fehlauslösung)
 	FailedAt         int64 // Zeitpunkt des Dauerfehlers; 0 = keiner
 	ReadAt           int64 // Zeitpunkt des ersten Öffnens in der Web-App; 0 = ungelesen
+	// ChangedAt: letzte Änderung durch System, KI oder MCP (MarkChanged); 0 = keine. Macht den Eintrag wieder
+	// ungelesen und zählt für „neu“ wie der Eingang. SaveJob schreibt es nie.
+	ChangedAt int64
 	Nr               int64 // fortlaufende Nummer der Notiz (#N); 0 bei Planungsrunden, dort trägt die Planung die Nummer
 	// Termin (nur Notizen der Art termin; 0 = kein Termin): Beginn, ganztägig, Zeitpunkt der Erinnerung,
 	// Zeitpunkt der gesendeten Erinnerung und der Bestätigung durch den Nutzer.
@@ -355,6 +358,8 @@ var migrations = []func(tx *sql.Tx, uid int64) error{
 	historyIndexStep,    // Stand 9 (4.9.0): Verlauf-Index deckt parent_id und art ab
 	shipmentAddressStep, // Stand 10 (4.11.0): Lieferadresse und Ablageort je Sendung (shipments.address, drop_place)
 	foreignKeyStep,      // Stand 11 (5.0.0): echte Fremdschlüssel zwischen allen Tabellen; kein Verweis = NULL
+	shipmentCityTagStep, // Stand 12 (5.2.0): Ort der Lieferadresse als Tag an den Notizen vorhandener Sendungen
+	jobChangedStep,      // Stand 13 (5.2.0): Zeitpunkt der letzten Änderung durch System oder MCP (jobs.changed_at)
 }
 
 // userTables: Tabellen einer daten.db, alle mit Spalte user_id (= Besitzer der Datei).
@@ -715,7 +720,7 @@ func (s *Store) Close() error { return s.DB.Close() }
 const jobCols = `id, delivery_id, source, trigger, mode, is_test, recorded_at, received_at, audio_path, audio_mime,
  audio_deleted_at, pebble_text, transcript, transcript_source, title, state, failed, attempts, next_try_at, error,
  COALESCE(planning_id, '') AS planning_id, round_no, assign_how, force_planning, result, cost_usd, limit_hit, joplin_id, joplin_pushed_at, updated_at,
- cost_transcribe_usd, cost_aux_usd, empty, failed_at, read_at, nr, ` + apptCols + `, erledigt_at, deleted_at, art`
+ cost_transcribe_usd, cost_aux_usd, empty, failed_at, read_at, nr, ` + apptCols + `, erledigt_at, deleted_at, art, changed_at`
 
 // jobInsCols: Spalten der Tabelle jobs (ohne die Termin-Felder, die in appointments stehen).
 const jobInsCols = `id, delivery_id, source, trigger, mode, is_test, recorded_at, received_at, audio_path, audio_mime,
@@ -732,7 +737,7 @@ func scanJob(r scanner) (*Job, error) {
 		&j.AudioPath, &j.AudioMime, &j.AudioDeletedAt, &j.PebbleText, &j.Transcript, &j.TranscriptSource, &j.Title,
 		&j.State, &j.Failed, &j.Attempts, &j.NextTryAt, &j.Error, &j.PlanningID, &j.RoundNo, &j.AssignHow,
 		&j.ForcePlanning, &j.Result, &cost, &j.LimitHit, &j.JoplinID, &j.JoplinPushedAt, &j.UpdatedAt, &costT, &costA, &j.Empty, &j.FailedAt, &j.ReadAt, &j.Nr,
-		&j.TerminAt, &j.TerminAllDay, &j.RemindAt, &j.RemindedAt, &j.DoneAt, &j.DeletedAt, &j.Art)
+		&j.TerminAt, &j.TerminAllDay, &j.RemindAt, &j.RemindedAt, &j.DoneAt, &j.DeletedAt, &j.Art, &j.ChangedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -908,14 +913,16 @@ func (s *Store) historyQuery(kind string, tags []string, since int64, mode strin
 		q += ` AND mode = 'planung'`
 	}
 	if since > 0 {
-		q += ` AND received_at >= ?`
+		// Neu ist auch, was seitdem von System, KI oder MCP geändert wurde (changed_at).
+		q += ` AND MAX(received_at, changed_at) >= ?`
 		args = append(args, since)
 	}
 	switch mode {
 	case "offen":
 		q += ` AND erledigt_at = 0`
 	case "ungelesen":
-		q += ` AND read_at = 0`
+		// Neu ist nur Offenes: Erledigtes blendet die Web-App aus (wie bei Listenpunkten).
+		q += ` AND read_at = 0 AND erledigt_at = 0`
 	}
 	if limit > 0 {
 		q = `SELECT * FROM (` + q + ` AND received_at < ? ORDER BY received_at DESC LIMIT ?)`
@@ -928,7 +935,8 @@ func (s *Store) historyQuery(kind string, tags []string, since int64, mode strin
 		case "offen":
 			q += ` AND planning_id IN (SELECT id FROM plannings WHERE status != 'geschlossen')`
 		case "ungelesen":
-			q += ` AND planning_id IN (SELECT planning_id FROM jobs WHERE planning_id IS NOT NULL AND deleted_at = 0 AND read_at = 0)`
+			q += ` AND planning_id IN (SELECT planning_id FROM jobs WHERE planning_id IS NOT NULL AND deleted_at = 0 AND read_at = 0)
+				AND planning_id IN (SELECT id FROM plannings WHERE status != 'geschlossen')`
 		}
 		if len(likes) > 0 {
 			q += ` AND planning_id IN (SELECT id FROM plannings WHERE 1` + tagWhere + `)`
@@ -937,7 +945,7 @@ func (s *Store) historyQuery(kind string, tags []string, since int64, mode strin
 		q += ` GROUP BY planning_id`
 		var having []string
 		if since > 0 {
-			having = append(having, `MAX(received_at) >= ?`)
+			having = append(having, `MAX(MAX(received_at), MAX(changed_at)) >= ?`)
 			args = append(args, since)
 		}
 		if limit > 0 {
@@ -1110,22 +1118,50 @@ func (s *Store) ItemRefs() (map[string]string, error) {
 	return out, rows.Err()
 }
 
-// UnreadRefs liefert die Ids noch nicht aufgerufener Notizen und Planungen (mit ungelesener Runde).
-func (s *Store) UnreadRefs() (map[string]bool, error) {
-	rows, err := s.DB.Query(`SELECT CASE WHEN planning_id IS NOT NULL THEN planning_id ELSE id END FROM jobs WHERE deleted_at = 0 AND read_at = 0`)
+// UnreadRefs liefert die Ids noch nicht aufgerufener Notizen und Planungen (mit ungelesener Runde), je mit dem
+// Zeitpunkt der jüngsten Änderung durch System oder MCP (0 = keine): ab dann sind auch ihre Listenpunkte neu.
+func (s *Store) UnreadRefs() (map[string]int64, error) {
+	rows, err := s.DB.Query(`SELECT CASE WHEN planning_id IS NOT NULL THEN planning_id ELSE id END, MAX(changed_at) FROM jobs
+		WHERE deleted_at = 0 AND read_at = 0 GROUP BY 1`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]bool{}
+	out := map[string]int64{}
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var at int64
+		if err := rows.Scan(&id, &at); err != nil {
 			return nil, err
 		}
-		out[id] = true
+		out[id] = at
 	}
 	return out, rows.Err()
+}
+
+// MarkChanged merkt eine Änderung durch System, KI oder MCP an einem Auftrag: er gilt wieder als ungelesen und
+// ab jetzt als neu. Eigene Klicks des Nutzers in der Web-App rufen es nie auf.
+func (s *Store) MarkChanged(jobID string) error {
+	_, err := s.DB.Exec(`UPDATE jobs SET changed_at = ?, read_at = 0 WHERE id = ?`, Now(), jobID)
+	return err
+}
+
+// MarkPlanningChanged: wie MarkChanged für eine Planung – an ihrer jüngsten Runde.
+func (s *Store) MarkPlanningChanged(planningID string) error {
+	_, err := s.DB.Exec(`UPDATE jobs SET changed_at = ?, read_at = 0 WHERE id = (SELECT id FROM jobs
+		WHERE planning_id = ? AND deleted_at = 0 ORDER BY round_no DESC, received_at DESC LIMIT 1)`, Now(), planningID)
+	return err
+}
+
+// jobChangedStep: Stand 13 (5.2.0) – Spalte jobs.changed_at (MarkChanged); Bestand ohne Änderung = 0.
+func jobChangedStep(tx *sql.Tx, _ int64) error {
+	var n int
+	tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name = 'changed_at'`).Scan(&n)
+	if n > 0 {
+		return nil
+	}
+	_, err := tx.Exec(`ALTER TABLE jobs ADD COLUMN changed_at INTEGER NOT NULL DEFAULT 0`)
+	return err
 }
 
 // HistoryOpenCount zählt die offenen Einträge eines Filters (Zähler der Reiter und im Menü).
@@ -2099,6 +2135,7 @@ type ListItem struct {
 	CreatedAt  int64
 	Nr         int64  // Nummer der Notiz bzw. Planung, zu der der Punkt gehört (nur gelesen)
 	ShipStatus string // Status der Sendung des Punkts (nur gelesen; "" = keine Sendung)
+	ShipAddr   string // Lieferadresse der Sendung des Punkts (nur gelesen)
 }
 
 const listCols = `l.id, l.name, COALESCE(l.project, ''), l.description, l.described_at, l.nr, l.joplin_id, l.joplin_dirty, l.joplin_pushed_at, l.created_at, l.updated_at,
@@ -2182,7 +2219,7 @@ func (s *Store) queryItems(where string, args ...any) ([]*ListItem, error) {
 	// Punkte im Papierkorb bleiben außen vor, auch die einer Notiz oder Planung im Papierkorb (itemVisible).
 	where = "WHERE i.deleted_at = 0 AND " + itemVisible + " AND " + strings.TrimPrefix(where, "WHERE ")
 	rows, err := s.DB.Query(`SELECT i.id, i.list_id, COALESCE(i.job_id, ''), i.text, i.done_at, i.created_at, COALESCE(i.planning_id, ''), COALESCE(i.shipment_id, ''),
-		COALESCE(j.nr, p.nr, 0), COALESCE(sh.status, '') FROM list_items i
+		COALESCE(j.nr, p.nr, 0), COALESCE(sh.status, ''), COALESCE(sh.address, '') FROM list_items i
 		LEFT JOIN jobs j ON j.id = i.job_id
 		LEFT JOIN plannings p ON p.id = i.planning_id
 		LEFT JOIN shipments sh ON sh.id = i.shipment_id `+where, args...)
@@ -2193,7 +2230,7 @@ func (s *Store) queryItems(where string, args ...any) ([]*ListItem, error) {
 	var out []*ListItem
 	for rows.Next() {
 		var it ListItem
-		if err := rows.Scan(&it.ID, &it.ListID, &it.JobID, &it.Text, &it.DoneAt, &it.CreatedAt, &it.PlanningID, &it.ShipmentID, &it.Nr, &it.ShipStatus); err != nil {
+		if err := rows.Scan(&it.ID, &it.ListID, &it.JobID, &it.Text, &it.DoneAt, &it.CreatedAt, &it.PlanningID, &it.ShipmentID, &it.Nr, &it.ShipStatus, &it.ShipAddr); err != nil {
 			return nil, err
 		}
 		out = append(out, &it)

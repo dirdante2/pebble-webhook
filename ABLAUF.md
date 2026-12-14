@@ -9,7 +9,7 @@ Stände eines Auftrags: `neu` → `transkribiert` → (`zugeordnet`, nur Planung
 1. Pebble-App → `POST /api/v1/webhooks` (Webhook der Art `pebble`, siehe „Webhook-Eingang“; multipart: `audio`, `transcription`, `recordedAt`; Token-Header und HMAC-Signatur).
 2. Prüfen: Rate-Limit → Token → Größe (`HOOK_MAX_MB`) → Signatur und Zeitfenster (5 min). Bekannte Zustellung → `200`, nichts doppelt.
 3. Audio verschlüsselt speichern → Auftrag anlegen → erst dann `200`. Speicherfehler → `507`, die Pebble-App wiederholt.
-4. Transkription nach der eingestellten Reihenfolge (Cloud, Whisper lokal oder Pebble-Transkript).
+4. Transkription nach der eingestellten Reihenfolge (Cloud, Whisper lokal oder Pebble-Transkript). Leer oder weniger als zwei Wörter → Fehlaufnahme, ohne KI (nur Notizen, nicht Planung/Textantwort).
 5. Entscheidungsmodell (falls eingerichtet) → KI-Auswertung: Titel, Kurzfassung, Eckdaten, Hinweise, Quellen, Tags, ggf. Termin oder Rückfragen.
 6. Einsortieren in Gruppe und Liste → `fertig` → Live-Update an offene Web-Apps.
 
@@ -148,7 +148,7 @@ Nur mit Eintrag im Bereich Entscheidung (OpenRouter-Decisions-API); Antwort gilt
 
 1. Worker je Nutzer, alle `MAIL_INTERVAL_MINUTES` (oder „Postfach jetzt lesen“ → `POST /api/mail/abruf`): IMAP-Login, Ordner nur lesend.
 2. Nur UIDs nach der letzten (`kv mail:uid`, neu bei anderer UIDVALIDITY); erster Abruf: letzte `MAIL_SINCE_DAYS` Tage.
-3. Kopf prüfen: `MAIL_SENDERS` gesetzt und Absender nicht darin → überspringen (leer = alle). Message-ID schon in `mails` → überspringen.
+3. Jede Mail wird gelesen (kein Absenderfilter). Message-ID schon in `mails` → überspringen. Persönlich = Betreff Fwd:/Fw:/WG:/Wtr: oder Absender in `MAIL_SENDERS` → nie als Werbung verworfen (Sicherheitsprüfung bleibt).
 4. Text holen (text/plain, sonst HTML ohne Auszeichnung) → Notiz mit Quelle `mail` + Zeile in `mails`.
 5. Vorstufe 1 „E-Mail lesen“ (günstiges Modell, sonst Kurztitel): Fakten als Text + verdächtige Stellen. Vorstufe 2 Entscheidungsmodell: gefährlich? Bestellung oder Notiz? Gefährlich (sicher) → angehalten bis „Freigeben“ (Stellen entfernbar, Auswertung dann mit Warnung). Ohne/unsicher → weiter mit Vermerk.
 5a. Auswertung: sicher Notiz → Notiz-Auswertung; sonst Mail-KI liest Pakete (Händler, Bestellnr., Paketdienst, Sendungsnr., Artikel, Status). Keine → gewöhnliche Notiz.

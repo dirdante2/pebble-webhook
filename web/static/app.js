@@ -1046,15 +1046,16 @@ const PUNKT_ICONS = {
   haken: PUNKT_ICON('M5 12.5l4.5 4.5L19 7.5'),
 };
 const PUNKT_FARBE = { neutral: 'neutral', gut: 'fertig', warn: 'in_arbeit', schlecht: 'fehler', akzent: 'termin' };
+// Sendungspunkte: Ort der Lieferadresse in Klammern dahinter.
 const punktText = (p) => {
-  const m = p.auszeichnung;
-  if (!m) return esc(p.text);
-  return T`<span class="badge ${PUNKT_FARBE[m.farbe] || 'neutral'} lpmarke">${PUNKT_ICONS[m.icon] || ''}${esc(m.text)}</span> ${esc(p.anzeige ?? p.text)}`;
+  const m = p.auszeichnung, ort = p.ort ? T` <span class="leise">(${esc(p.ort)})</span>` : '';
+  if (!m) return esc(p.text) + ort;
+  return T`<span class="badge ${PUNKT_FARBE[m.farbe] || 'neutral'} lpmarke">${PUNKT_ICONS[m.icon] || ''}${esc(m.text)}</span> ${esc(p.anzeige ?? p.text)}${ort}`;
 };
 
 // Rechts am Listenpunkt: gelber Punkt, wenn neu seit zuletzt gesehen (offen), dann die Nummer.
 const punktEnde = (p) => {
-  const neu = !p.erledigt && !p.gelesen && p.angelegt >= besuche.grenze();
+  const neu = istPunktNeu(p, besuche.grenze());
   if (!neu && !p.nr) return '';
   return T`<span class="lpende">${neu ? T('<span class="neupunkt" title="Neu seit dem letzten Besuch" aria-label="neu"></span>') : ''}${p.nr ? T`<span class="nr">#${p.nr}</span>` : ''}</span>`;
 };
@@ -1076,8 +1077,9 @@ function karte(e) {
   const runde = planung && e.runden > 1 ? T` <span class="zaehler runden" title="${esc(tx('{0} Runden', e.runden))}">${e.runden}</span>` : '';
   // „fertig“ ist der Normalfall und wird nicht angezeigt; rechts oben steht stattdessen Datum und Uhrzeit.
   const stand = e.status === 'fertig' ? '' : T`<span class="badge ${esc(e.status)}">${esc(STATUS[e.status] || e.status)}${schritt}</span> `;
-  // Kurze Notizen sagt der Titel schon ganz: die Vorschau käme nur doppelt.
-  const vorschau = (e.vorschau || '').length >= 100 ? T`<div class="vorschau">${esc(e.vorschau)}</div>` : '';
+  // Vorschau = bereinigter Text der Auswertung; nur weg, wenn sie bloß den Titel wiederholt.
+  const vtext = (e.vorschau || '').trim();
+  const vorschau = vtext && vtext.replace(/[.…]$/, '') !== (e.titel || '').trim() ? T`<div class="vorschau">${esc(vtext)}</div>` : '';
   const t = e.termin;
   // Erledigte Karten: nur Kopfzeile und Titel, ausgegraut. Untertext und Haken entfallen – das Grau sagt es schon.
   const zu = istErledigt(e);
@@ -1123,8 +1125,12 @@ const besuche = (() => {
   };
 })();
 for (const t of ['pointerdown', 'keydown']) document.addEventListener(t, () => besuche.aktiv(), { capture: true, passive: true });
-// Neu: seit zuletzt gesehen eingegangen und noch nicht aufgerufen (ein geöffneter Eintrag ist nie neu).
-const istNeu = (e) => e.eingegangen >= besuche.grenze() && !e.gelesen;
+// Neu: seit zuletzt gesehen eingegangen oder von System, KI bzw. MCP geändert (neu_ab), noch nicht aufgerufen und
+// offen (ein geöffneter oder erledigter Eintrag ist nie neu – wie beim Zähler im Menü).
+const neuAb = (e) => e.neu_ab ?? e.eingegangen;
+const istNeu = (e) => neuAb(e) >= besuche.grenze() && !e.gelesen && !istErledigt(e);
+// Listenpunkt: offen, Notiz ungelesen, seit zuletzt gesehen angelegt oder seine Notiz geändert.
+const istPunktNeu = (p, grenze) => !p.erledigt && !p.gelesen && (p.neu_ab ?? p.angelegt) >= grenze;
 
 // Tagesgruppe einer Karte im Verlauf: „Heute“, „Gestern“, sonst Wochentag mit Datum (fremdes Jahr mit Jahreszahl).
 function tagGruppe(ms) {
@@ -1326,7 +1332,8 @@ async function setzeErledigt(id, erledigt) {
 // Neu oben, danach je Tag eine Gruppe (Einträge kommen neueste zuerst).
 // fortsetzung: Tagesgruppe, die schon über den angehängten Karten steht (Nachladen) – ihr Kopf entfällt.
 function listeHtml(eintraege, fortsetzung) {
-  const gruppen = [[tx('Neu'), eintraege.filter(istNeu)]];
+  // Neu: jüngste Änderung zuerst – auch ältere, jetzt geänderte Einträge stehen hier oben.
+  const gruppen = [[tx('Neu'), eintraege.filter(istNeu).sort((a, b) => neuAb(b) - neuAb(a))]];
   for (const e of eintraege) {
     if (istNeu(e)) continue;
     const name = tagGruppe(e.eingegangen);
@@ -3047,7 +3054,7 @@ async function zeigeListen(filter) {
     const gruppen = [];
     const grenze = besuche.grenze();
     for (const l of [...d.listen].sort((a, b) => (b.neuester || 0) - (a.neuester || 0))) {
-      const neu = (l.punkte || []).filter((p) => !p.erledigt && !p.gelesen && p.angelegt >= grenze).length;
+      const neu = (l.punkte || []).filter((p) => istPunktNeu(p, grenze)).length;
       const g = gruppen.find(([n]) => n === (l.projekt || '-'));
       if (g) { g[1] += l.offen; g[2] += neu; } else gruppen.push([l.projekt || '-', l.offen, neu]);
     }
@@ -6180,9 +6187,9 @@ async function zeigeEmail() {
       ${st?.fehler ? T`<div class="hinweis schlecht klein">${esc(st.fehler)}</div>` : ''}
       ${pruefung}
       <div class="leiste"><button class="btn haupt" data-a="verbindung">Verbindung bearbeiten</button>${st?.eingerichtet ? T`<button class="btn" data-a="pruefen">Verbindung prüfen</button><button class="btn" data-a="lesen">Jetzt lesen</button>` : ''}</div>
-      <h2>Erlaubte Absender</h2>
-      <p class="leise">Adresse (info@dhl.de) oder Domain (amazon.de, gilt auch für Subdomains). Steht hier etwas, werden Mails anderer Absender übersprungen.</p>
-      ${liste.length ? T`<div class="karte kizeilen">${liste.map((a, i) => T`<button type="button" class="kizeile" data-absender="${i}"><span class="kizeilename">${esc(a)}</span><span class="leise">${a.includes('@') ? tx('Adresse') : tx('Domain')}</span><span class="kizeilestift" aria-hidden="true">${STIFT}</span></button>`).join('')}</div>` : T`<p class="leise">Keine eingetragen – alle Mails werden übernommen.</p>`}
+      <h2>${esc(tx('Persönliche Absender'))}</h2>
+      <p class="leise">${esc(tx('Mails dieser Absender und weitergeleitete (Fwd:/WG:) werden immer übernommen. Alle anderen liest die App auch, Werbung sortiert die KI aus.'))}</p>
+      ${liste.length ? T`<div class="karte kizeilen">${liste.map((a, i) => T`<button type="button" class="kizeile" data-absender="${i}"><span class="kizeilename">${esc(a)}</span><span class="leise">${a.includes('@') ? tx('Adresse') : tx('Domain')}</span><span class="kizeilestift" aria-hidden="true">${STIFT}</span></button>`).join('')}</div>` : T`<p class="leise">${esc(tx('Keine eingetragen – nur weitergeleitete Mails sind immer Pflicht.'))}</p>`}
       <div class="leiste"><button class="btn" data-absender="neu">Absender hinzufügen</button></div>`;
   };
   const laden = async () => {

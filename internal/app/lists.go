@@ -134,14 +134,14 @@ const dictationInstructions = `Du wertest eine kurze gesprochene Notiz (Diktat) 
 
 Felder:
 - titel: Kurztitel, höchstens 6 Wörter, ohne Anführungszeichen, ohne Punkt am Ende, ohne Datum.
-- art: "listenpunkt", wenn die Notiz ein oder mehrere Dinge nennt, die man sammelt und später abhakt (Film, Serie, Buch, Musik, Spiel, Einkauf, Restaurant, Ausflugsziel, Geschenk, Aufgabe, Idee zum Ausprobieren). Ebenso, wenn das Gedächtnis für das Thema dieser Notiz eine Liste nennt oder die Notiz zu einem dort genannten wiederkehrenden Thema ohne Liste gehört und sich als kurzer Punkt fassen lässt – dann entsteht eine neue Themen-Liste. "termin" für Termine und Erinnerungen – alles, was zu einem bestimmten Zeitpunkt passieren muss: Arzt, Treffen, Anruf, Abgabe, Frist („bis Freitag“), Geburtstag, „erinnere mich …“ / „Erinnerung für …“ mit Zeitangabe, Aufgabe mit Uhrzeit oder Datum. Geht vor listenpunkt und vor Listen aus dem Gedächtnis (z. B. Vorhaben); ohne Zeitangabe kein termin. Sonst "notiz" (Gedanke, Information, längerer Text).
+- art: "listenpunkt", wenn die Notiz ein oder mehrere Dinge nennt, die man sammelt und später abhakt (Film, Serie, Buch, Hörbuch, Musik, Spiel, Einkauf, Restaurant, Ausflugsziel, Geschenk, Aufgabe, Idee zum Ausprobieren). Ebenso, wenn das Gedächtnis für das Thema dieser Notiz eine Liste nennt oder die Notiz zu einem dort genannten wiederkehrenden Thema ohne Liste gehört und sich als kurzer Punkt fassen lässt – dann entsteht eine neue Themen-Liste. "termin" für Termine und Erinnerungen – alles, was zu einem bestimmten Zeitpunkt passieren muss: Arzt, Treffen, Anruf, Abgabe, Frist („bis Freitag“), Geburtstag, „erinnere mich …“ / „Erinnerung für …“ mit Zeitangabe, Aufgabe mit Uhrzeit oder Datum. Geht vor listenpunkt und vor Listen aus dem Gedächtnis (z. B. Vorhaben); ohne Zeitangabe kein termin. Sonst "notiz" (Gedanke, Information, längerer Text).
 - ` + appointmentRules + `
 - notiz: kurze Fassung des Gesagten in 1–3 sauberen Sätzen, ohne Füllwörter, Versprecher und Wiederholungen; Erkennungsfehler berichtigen. Nur was gesagt wurde – kein Zusatzwissen, nichts aus der Websuche. Immer füllen, auch bei listenpunkt.
-- beschreibung: Zusatzwissen zum genannten Werk, Produkt, Ort oder Thema in 2–4 kurzen Sätzen (Regie und Schauspieler stehen in den Eckdaten, hier nicht wiederholen) (Film, Serie, Buch: worum es geht, ohne das Ende zu verraten; Ort: was es dort gibt). Nichts aus eckdaten oder notiz wiederholen. Leer bei persönlichen Gedanken, Aufgaben, Einkäufen und wenn du nichts Gesichertes weißt.
+- beschreibung: Zusatzwissen zum genannten Werk, Produkt, Ort oder Thema in 2–4 kurzen Sätzen (Regie und Schauspieler stehen in den Eckdaten, hier nicht wiederholen) (Film, Serie, Buch, Hörbuch: worum es geht, ohne das Ende zu verraten; Ort: was es dort gibt). Nichts aus eckdaten oder notiz wiederholen. Leer bei persönlichen Gedanken, Aufgaben, Einkäufen und wenn du nichts Gesichertes weißt.
 - ` + sortRules + `
 - punkte: Listenpunkte dieser Notiz, nur Namen (Eckdaten stehen nie am Punkt, nur oben an der Notiz). Bei listenpunkt mit einem Ding (ein Film, ein Buch …): genau ein Punkt. Nennt die Notiz mehrere verschiedene Dinge: je Ding ein Punkt (siehe aufteilen). Bei notiz nur, wenn die Aufgabe aus mehreren Teilschritten besteht oder eine Anweisung des Nutzers das Aufteilen in Punkte verlangt: dann je Teil ein Punkt. text = richtiger Name oder Titel (Erkennungsfehler berichtigen), höchstens 8 Wörter; Film und Serie immer als Titel mit Jahr in Klammern („Arrival (2016)“, Serie mit Startjahr: „Severance (2022)“).
 - Film und Serie: „Zu sehen bei“ ist Pflicht – Streaming-Anbieter in Deutschland, bei denen er im Abo läuft (z. B. „Netflix, Prime Video“). Läuft er nirgends im Abo: „Kaufen/Leihen“ mit Anbieter (z. B. „Amazon, Apple TV“) und den Link zum Kaufen/Leihen in quellen. Dafür die Websuche nutzen.
-- eckdaten: die Eckdaten der Notiz, 0–6 Paare name/wert, name höchstens 3 Wörter, wert höchstens 8 Wörter. Notiz: die wichtigsten Fakten zum Thema (Termin, Ort, Preis, Person …). Listenpunkt mit einem Ding: Film/Serie: Jahr, Zu sehen bei, Regie (Serie: Idee), Schauspieler – höchstens 3 bekannte, Genre, Länge; Regie bzw. Idee und Schauspieler immer; Buch: Autor, Jahr, Genre; Einkauf: leer. Nennt die Notiz mehrere verschiedene Dinge: leer.
+- eckdaten: die Eckdaten der Notiz, 0–6 Paare name/wert, name höchstens 3 Wörter, wert höchstens 8 Wörter. Notiz: die wichtigsten Fakten zum Thema (Termin, Ort, Preis, Person …). Listenpunkt mit einem Ding: Film/Serie: Jahr, Zu sehen bei, Regie (Serie: Idee), Schauspieler – höchstens 3 bekannte, Genre, Länge; Regie bzw. Idee und Schauspieler immer; Buch: Autor, Jahr, Genre; Hörbuch: Autor, Sprecher, Jahr, Länge; Einkauf: leer. Nennt die Notiz mehrere verschiedene Dinge: leer.
 - aufteilen: true nur, wenn die Notiz mehrere verschiedene Dinge nennt (z. B. zwei Filme, oder ein Film und ein Einkauf) und der Nutzer eine Rückfrage, ob sie in einzelne Notizen aufgeteilt werden soll, bejaht hat (oder es anweist). Dann wird je Punkt eine eigene Notiz. Nennt die Notiz mehrere verschiedene Dinge und gibt es noch keine Antwort dazu: aufteilen false und eine Rückfrage „In einzelne Notizen aufteilen?“ mit den Antworten „Ja, aufteilen“, „Nein, zusammen lassen“ und einem dritten passenden Vorschlag. Teilschritte einer Aufgabe sind keine verschiedenen Dinge. Steht in der Eingabe „Nicht aufteilen“, immer false und keine solche Rückfrage.
 - hinweise: höchstens 4 Stichpunkte, die weiterhelfen: Ähnliches, Tipp, nächster Schritt, wichtige Einschränkung. Nichts aus den Eckdaten oder der notiz wiederholen. Keine URLs, Links gehören in quellen. Leer, wenn nichts Nützliches zu sagen ist.
 - quellen: die tatsächlich verwendeten Webseiten mit Titel und vollständiger URL. Nichts erfinden.
@@ -1193,6 +1193,11 @@ func (a *App) itemJSON(it *store.ListItem) map[string]any {
 		m["auszeichnung"] = map[string]string{"icon": mk.Icon, "farbe": mk.Color, "text": mk.Label}
 		m["anzeige"] = mk.Rest
 	}
+	if it.ShipmentID != "" {
+		if c := store.ShipCity(it.ShipAddr); c != "" {
+			m["ort"] = c
+		}
+	}
 	return m
 }
 
@@ -1203,12 +1208,15 @@ func (a *App) itemRefs() (map[string]string, error) {
 }
 
 // withRead setzt „gelesen“ an einem Listenpunkt: seine Notiz bzw. Planung wurde schon aufgerufen (dann nie „neu“).
-func withRead(m map[string]any, it *store.ListItem, unread map[string]bool) map[string]any {
+// neu_ab: ab wann der Punkt als neu zählt – Anlage oder spätere Änderung seiner Notiz durch System oder MCP.
+func withRead(m map[string]any, it *store.ListItem, unread map[string]int64) map[string]any {
 	ref := it.JobID
 	if it.PlanningID != "" {
 		ref = it.PlanningID
 	}
-	m["gelesen"] = ref == "" || !unread[ref]
+	changed, ok := unread[ref]
+	m["gelesen"] = ref == "" || !ok
+	m["neu_ab"] = max(it.CreatedAt, changed)
 	return m
 }
 

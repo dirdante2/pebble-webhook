@@ -212,3 +212,52 @@ func (a *App) handlePushTest(w http.ResponseWriter, r *http.Request) {
 	a.notify("", "Test", a.T("Benachrichtigungen funktionieren."), "/status")
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
+
+// markChanged: Änderung oder neuer Stand durch System, KI oder MCP – der Eintrag gilt wieder als ungelesen, erscheint
+// unter „Neu“ und wird wieder geöffnet, wenn er erledigt war (Notiz und ihre Punkte; Planung wieder offen).
+// Nie für eigene Klicks des Nutzers in der Web-App; der Worker (Auswertung fertig/gescheitert) öffnet nicht wieder.
+func (a *App) markChanged(jobID string) { a.markJobChanged(jobID, true) }
+
+// markItemChanged: markChanged für die Notiz bzw. Planung eines Listenpunkts (Änderung über MCP).
+func (a *App) markItemChanged(it *store.ListItem) { a.markRefChanged(it, true) }
+
+// markItemChecked: Punkt über MCP abgehakt oder geöffnet – geändert, aber ohne Wiederöffnen (sonst höbe es den
+// Haken gleich wieder auf).
+func (a *App) markItemChecked(it *store.ListItem) { a.markRefChanged(it, false) }
+
+func (a *App) markRefChanged(it *store.ListItem, reopen bool) {
+	if it.PlanningID == "" {
+		a.markJobChanged(it.JobID, reopen)
+		return
+	}
+	if err := a.DB.MarkPlanningChanged(it.PlanningID); err != nil {
+		logf("Planung %s als geändert merken: %v", it.PlanningID, err)
+		return
+	}
+	if p, err := a.DB.Planning(it.PlanningID); reopen && err == nil && p.Status != "offen" {
+		p.Status, p.ClosedAt, p.ClosedBy, p.JoplinDirty = "offen", store.Now(), "wiedergeoeffnet", true
+		if err := a.DB.SavePlanning(p); err != nil {
+			logf("Planung %s wieder öffnen: %v", p.ID, err)
+		}
+	}
+	a.hub.send("planung:" + it.PlanningID)
+}
+
+func (a *App) markJobChanged(jobID string, reopen bool) {
+	if jobID == "" {
+		return
+	}
+	if err := a.DB.MarkChanged(jobID); err != nil {
+		logf("Eintrag %s als geändert merken: %v", jobID, err)
+		return
+	}
+	if j, err := a.DB.Job(jobID); reopen && err == nil && j.DoneAt != 0 {
+		if err := a.DB.SetJobDone(jobID, 0); err != nil {
+			logf("Eintrag %s wieder öffnen: %v", jobID, err)
+		} else if err := a.syncItemsDone(jobID, 0); err != nil {
+			logf("Punkte von %s wieder öffnen: %v", jobID, err)
+		}
+	}
+	// Offene Ansicht des Eintrags lädt neu und merkt ihn gleich wieder als gelesen.
+	a.changed(jobID)
+}

@@ -64,7 +64,8 @@ func (a *App) menuCounts(r *http.Request) (map[string]any, error) {
 		if it.PlanningID != "" {
 			ref = it.PlanningID
 		}
-		if it.DoneAt == 0 && ref != "" && unread[ref] && seit > 0 && it.CreatedAt >= seit {
+		changed, ok := unread[ref]
+		if it.DoneAt == 0 && ref != "" && ok && seit > 0 && max(it.CreatedAt, changed) >= seit {
 			fresh[it.ListID]++
 		}
 	}

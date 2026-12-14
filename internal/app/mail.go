@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/smtp"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -183,7 +184,8 @@ func (a *App) fetchMails(ctx context.Context) (created, skipped int, err error) 
 	return created, skipped, nil
 }
 
-// takeMail übernimmt eine Nachricht als Notiz, wenn der Absender erlaubt und sie neu ist; false = übersprungen.
+// takeMail übernimmt jede neue Nachricht als Notiz (Nutzer 02.12.2026: kein Überspringen nach Absender; Werbung
+// sortiert das Entscheidungsmodell aus, persönliche Mails nie – mailPersonal); false = schon bekannt.
 func (a *App) takeMail(c *imapclient.Client, h *imapclient.FetchMessageBuffer) (bool, error) {
 	env := h.Envelope
 	if env == nil || len(env.From) == 0 {
@@ -191,9 +193,6 @@ func (a *App) takeMail(c *imapclient.Client, h *imapclient.FetchMessageBuffer) (
 	}
 	from := env.From[0]
 	addr := strings.ToLower(from.Addr())
-	if !senderAllowed(addr, a.Cfg.MailSenders) {
-		return false, nil
-	}
 	date := env.Date
 	if date.IsZero() {
 		date = h.InternalDate
@@ -245,6 +244,22 @@ func (a *App) takeMail(c *imapclient.Client, h *imapclient.FetchMessageBuffer) (
 	a.changed(j.ID)
 	a.Wake()
 	return true, nil
+}
+
+// reForward: Betreff einer weitergeleiteten Mail („Fwd:“, „Fw:“, „WG:“, „Wtr:“, auch mehrfach oder mit „Re:“ davor).
+var reForward = regexp.MustCompile(`(?i)^\s*((re|aw)\s*:\s*)*(fwd?|wg|wtr)\s*:`)
+
+// mailPersonal: persönliche Mail – Pflicht, nie als Werbung verworfen (Nutzer 02.12.2026): weitergeleitet (Betreff)
+// oder von einem persönlichen Absender (MAIL_SENDERS). Die Sicherheitsprüfung gilt trotzdem.
+func mailPersonal(sender, subject string, personal []string) bool {
+	if reForward.MatchString(subject) {
+		return true
+	}
+	addr := strings.ToLower(strings.TrimSpace(sender))
+	if i, k := strings.LastIndexByte(addr, '<'), strings.LastIndexByte(addr, '>'); i >= 0 && k > i {
+		addr = addr[i+1 : k]
+	}
+	return len(personal) > 0 && senderAllowed(addr, personal)
 }
 
 // senderAllowed: Adresse steht in der Liste, oder ihre Domain (auch als Subdomain: shipment.amazon.de zu amazon.de).

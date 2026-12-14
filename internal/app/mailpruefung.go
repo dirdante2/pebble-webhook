@@ -164,13 +164,19 @@ func (a *App) prepareMail(ctx context.Context, j *store.Job) (quarantined bool, 
 }
 
 // isAdMail: das Entscheidungsmodell hat die Mail sicher als Werbung oder Newsletter eingeordnet (Nutzer 30.11.2026:
-// gar nicht übernehmen). Unsicher → läuft als Notiz weiter, damit keine echte Mail verloren geht.
+// gar nicht übernehmen). Unsicher oder persönlich (mailPersonal) → läuft als Notiz weiter.
 func (a *App) isAdMail(j *store.Job) bool {
 	if j.Source != "mail" {
 		return false
 	}
 	d := parseDictation(j.Result)
-	return d != nil && d.Mail != nil && d.Mail.Status != "freigegeben" && d.Mail.Art == "werbung" && d.Mail.ArtSicher >= a.Cfg.DecisionMinConf
+	if d == nil || d.Mail == nil || d.Mail.Status == "freigegeben" || d.Mail.Art != "werbung" || d.Mail.ArtSicher < a.Cfg.DecisionMinConf {
+		return false
+	}
+	if m, err := a.DB.MailByJob(j.ID); err == nil && m != nil && mailPersonal(m.Sender, m.Subject, a.Cfg.MailSenders) {
+		return false // persönlich: immer übernehmen
+	}
+	return true
 }
 
 // dropAdMail: Werbung wird keine Notiz – der Eintrag verschwindet, die Mail bleibt mit Stand „werbung“ vermerkt,

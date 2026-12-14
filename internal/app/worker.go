@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"pebble-webhook/internal/config"
 	"pebble-webhook/internal/joplin"
@@ -113,6 +114,9 @@ func (a *App) process(ctx context.Context, j *store.Job) {
 			if serr := a.DB.SaveJob(j); serr != nil {
 				logf("worker: speichern: %v", serr)
 			}
+			if j.Failed {
+				a.markJobChanged(j.ID, false) // Status „fehlgeschlagen“: wieder neu
+			}
 			a.changed(j.ID)
 			// Endgültige Fehler (Kanal „Fehler“); leere Aufnahmen und Testläufe bleiben still.
 			if j.Failed && !j.Empty && !j.IsTest {
@@ -131,6 +135,9 @@ func (a *App) process(ctx context.Context, j *store.Job) {
 		}
 		a.changed(j.ID)
 	}
+	// Fertig ausgewertet (auch nach Fehler, Neustart oder neuer Anweisung): neuer Stand, wieder neu. Der Haken bleibt:
+	// erneute Auswertungen nach Wortlaut, Antwort oder Neutranskription stellen ihn wieder her (restoreItemsDone).
+	a.markJobChanged(j.ID, false)
 	if a.dropAbsorbedWebhookJob(j) {
 		return
 	}
@@ -295,6 +302,10 @@ func (a *App) transcribe(ctx context.Context, j *store.Job) error {
 			return emptyError{a.T("Die Transkription ist leer – keine Sprache erkannt")}
 		}
 	}
+	// Gesprochene Notiz mit weniger als zwei Wörtern: Fehlaufnahme, ohne KI-Abfrage verwerfen (Wortlaut bleibt sichtbar).
+	if j.Mode == "diktat" && j.TranscriptSource != "text" && countWords(j.Transcript) < 2 {
+		return emptyError{a.T("Weniger als zwei Wörter erkannt – Fehlaufnahme, ohne KI verworfen")}
+	}
 	j.State = store.StateTranscribed
 	if j.Mode == "planung" && j.PlanningID != "" {
 		j.State = store.StateAssigned // neu transkribierte Runde: Zuordnung steht schon
@@ -306,6 +317,11 @@ func (a *App) transcribe(ctx context.Context, j *store.Job) error {
 type emptyError struct{ msg string }
 
 func (e emptyError) Error() string { return e.msg }
+
+// countWords zählt Wörter aus Buchstaben oder Ziffern; Satzzeichen allein zählen nicht.
+func countWords(s string) int {
+	return len(strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }))
+}
 
 // Die Id des Notizbuchs für Notizen leitet sich weiter vom früheren Namen „Diktate“ ab: eine neue Id wäre ein zweites Notizbuch.
 func (a *App) folderIDs() (root, dictations, plannings string) {

@@ -298,6 +298,7 @@ func (a *App) mcpCall(name string, raw json.RawMessage) (string, error) {
 				case !changed:
 					fmt.Fprintf(&b, a.T("#%s %s: war schon %s\n"), m.ref, m.item.Text, state)
 				default:
+					a.markItemChecked(m.item)
 					fmt.Fprintf(&b, "#%s %s: %s\n", m.ref, m.item.Text, state)
 				}
 			}

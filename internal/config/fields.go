@@ -179,7 +179,7 @@ var Fields = []Field{
 	{Key: "MAIL_USER", Group: "E-Mail", Label: "IMAP-Benutzer", Help: "Anmeldename am Postfach.", Kind: "text"},
 	{Key: "MAIL_PASSWORD", Group: "E-Mail", Label: "IMAP-Passwort", Help: "Passwort oder App-Passwort des Postfachs. Gelesen wird nur; Mails bleiben unverändert.", Kind: "secret"},
 	{Key: "MAIL_FOLDER", Group: "E-Mail", Label: "Ordner", Help: "Ordner im Postfach, der gelesen wird.", Kind: "text", Default: "INBOX"},
-	{Key: "MAIL_SENDERS", Group: "E-Mail", Label: "Erlaubte Absender", Help: "Komma-Liste aus Adressen oder Domains (amazon.de gilt auch für Subdomains). Mails anderer Absender werden übersprungen; leer = alle Mails.", Kind: "text"},
+	{Key: "MAIL_SENDERS", Group: "E-Mail", Label: "Persönliche Absender", Help: "Komma-Liste aus Adressen oder Domains (gilt auch für Subdomains). Ihre Mails und weitergeleitete (Fwd:/WG:) werden immer übernommen, nie als Werbung verworfen; alle anderen entscheidet die KI.", Kind: "text"},
 	{Key: "MAIL_INTERVAL_MINUTES", Group: "E-Mail", Label: "Abruf alle (Minuten)", Help: "So oft wird das Postfach gelesen; 0 = nur von Hand.", Kind: "int", Default: "10"},
 	{Key: "MAIL_SINCE_DAYS", Group: "E-Mail", Label: "Erster Abruf: Tage zurück", Help: "Beim ersten Abruf werden Mails so vieler Tage übernommen.", Kind: "int", Default: "30"},
 

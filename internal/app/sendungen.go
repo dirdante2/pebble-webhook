@@ -490,6 +490,11 @@ func (a *App) storeShipment(sh *store.Shipment) error {
 	if err := a.syncShipmentItems(sh); err != nil {
 		return err
 	}
+	a.tagShipmentCity(prev, sh)
+	// Neuer Status oder anderer Liefertag aus Mail, Webhook oder MCP: die Sendung gilt wieder als neu.
+	if prev != nil && (prev.Status != sh.Status || prev.ExpectedAt != sh.ExpectedAt) {
+		a.markChanged(sh.JobID)
+	}
 	a.changed(sh.JobID)
 	if sh.DeletedAt != 0 || sh.DoneAt != 0 || store.Now()-sh.StatusAt > 24*3600_000 {
 		return nil
@@ -512,6 +517,37 @@ func (a *App) storeShipment(sh *store.Shipment) error {
 		a.notify(config.NotifyShipments, title, store.Preview(body, 160), "/eintrag/"+sh.JobID)
 	}
 	return nil
+}
+
+// tagShipmentCity: Ort der Lieferadresse als Tag an die Notiz der Sendung – bei neuer Sendung oder geändertem Ort
+// (der alte Ort fällt dann weg). Bleibt der Ort gleich, bleibt ein vom Nutzer entfernter Orts-Tag weg.
+func (a *App) tagShipmentCity(prev, sh *store.Shipment) {
+	city, old := store.ShipCity(sh.Address), ""
+	if prev != nil {
+		old = store.ShipCity(prev.Address)
+	}
+	if city == "" || sh.JobID == "" || (prev != nil && strings.EqualFold(city, old)) {
+		return
+	}
+	set, err := a.DB.Tags("job", sh.JobID)
+	if err != nil {
+		logf("Sendung %s: Orts-Tag: %v", sh.ID, err)
+		return
+	}
+	all, _ := a.DB.AllTags()
+	pool := make([]string, 0, len(all))
+	for n := range all {
+		pool = append(pool, n)
+	}
+	tags := store.AddCityTag(set.Tags, city, old, pool)
+	if slices.Equal(tags, set.Tags) {
+		return
+	}
+	if err := a.DB.SetTags("job", sh.JobID, tags, set.Suggestions); err != nil {
+		logf("Sendung %s: Orts-Tag: %v", sh.ID, err)
+		return
+	}
+	a.tagsChanged("job", sh.JobID)
 }
 
 // shipmentNote legt die Notiz einer Sendung ohne Mail an (Meldung über MCP oder Webhook): fertig ausgewertet, Art sendung.
@@ -810,6 +846,7 @@ func (a *App) handleShipmentSave(w http.ResponseWriter, r *http.Request) {
 	}
 	sh.Merchant, sh.OrderNo, sh.Carrier = store.Preview(strings.TrimSpace(in.Merchant), 120), store.Preview(strings.TrimSpace(in.OrderNo), 80), store.Preview(strings.TrimSpace(in.Carrier), 60)
 	sh.TrackingNo, sh.Items = store.Preview(in.TrackingNo, 60), cleanShipItems(in.Items)
+	prev := *sh
 	sh.Address, sh.DropPlace = cleanAddress(in.Address), store.Preview(strings.TrimSpace(in.DropPlace), 120)
 	if in.Status != sh.Status || strings.TrimSpace(in.StatusText) != sh.StatusText {
 		sh.Status, sh.StatusText, sh.StatusAt, sh.StatusSource = in.Status, store.Preview(strings.TrimSpace(in.StatusText), 300), store.Now(), "manuell"
@@ -823,6 +860,7 @@ func (a *App) handleShipmentSave(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "speicher", "Listenpunkte nicht abgeglichen")
 		return
 	}
+	a.tagShipmentCity(&prev, sh)
 	a.changed(sh.JobID)
 	writeJSON(w, 200, a.shipmentJSON(sh))
 }

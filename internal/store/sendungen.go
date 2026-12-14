@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -123,6 +124,99 @@ func shipmentAddressStep(tx *sql.Tx, _ int64) error {
 			if _, err := tx.Exec(`ALTER TABLE shipments ADD COLUMN ` + c + ` TEXT NOT NULL DEFAULT ''`); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// reCity: fünfstellige PLZ und der Ort dahinter bis Komma oder Zeilenende.
+var reCity = regexp.MustCompile(`\b\d{5}\s+([^,\n]+)`)
+
+// ShipCity: Ort der Lieferadresse („Dorfstrasse 171, 17375 Meiersberg“ → „Meiersberg“); ohne PLZ "" (kein Raten).
+// Nur die Lieferadresse zählt, nie der Ablageort.
+func ShipCity(addr string) string {
+	m := reCity.FindAllStringSubmatch(addr, -1)
+	if len(m) == 0 {
+		return ""
+	}
+	return strings.Trim(strings.TrimSpace(m[len(m)-1][1]), ".;")
+}
+
+// AddCityTag: Ort als Tag an die Liste; alter Ort (bei Ortswechsel) fällt weg. Schreibweise eines vorhandenen
+// gleichnamigen Tags (pool) gilt, sonst klein geschrieben wie alle Tags. Ergebnis unverändert, wenn der Ort schon da ist.
+func AddCityTag(tags []string, city, old string, pool []string) []string {
+	out := make([]string, 0, len(tags)+1)
+	for _, t := range tags {
+		if old != "" && !strings.EqualFold(old, city) && strings.EqualFold(t, old) {
+			continue
+		}
+		if strings.EqualFold(t, city) {
+			city = ""
+		}
+		out = append(out, t)
+	}
+	if city != "" {
+		city = strings.ToLower(city)
+		for _, p := range pool {
+			if strings.EqualFold(p, city) {
+				city = p
+				break
+			}
+		}
+		out = append(out, city)
+	}
+	return out
+}
+
+// shipmentCityTagStep: Stand 12 (5.2.0) – Notizen vorhandener Sendungen bekommen den Ort der Lieferadresse als Tag.
+func shipmentCityTagStep(tx *sql.Tx, _ int64) error {
+	var pool []string
+	seen := map[string]bool{}
+	rows, err := tx.Query(`SELECT tags FROM jobs UNION ALL SELECT tags FROM plannings`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			rows.Close()
+			return err
+		}
+		for _, n := range decodeList(t) {
+			if !seen[strings.ToLower(n)] {
+				seen[strings.ToLower(n)] = true
+				pool = append(pool, n)
+			}
+		}
+	}
+	rows.Close()
+	rows, err = tx.Query(`SELECT j.id, j.tags, sh.address FROM shipments sh JOIN jobs j ON j.id = sh.job_id WHERE sh.address != ''`)
+	if err != nil {
+		return err
+	}
+	type upd struct{ id, tags string }
+	var ups []upd
+	done := map[string]bool{}
+	for rows.Next() {
+		var id, t, addr string
+		if err := rows.Scan(&id, &t, &addr); err != nil {
+			rows.Close()
+			return err
+		}
+		city := ShipCity(addr)
+		if city == "" || done[id] {
+			continue
+		}
+		done[id] = true
+		old := decodeList(t)
+		if nt := AddCityTag(old, city, "", pool); len(nt) != len(old) {
+			ups = append(ups, upd{id, encodeList(nt)})
+		}
+	}
+	rows.Close()
+	for _, u := range ups {
+		if _, err := tx.Exec(`UPDATE jobs SET tags = ?, joplin_dirty = 1 WHERE id = ?`, u.tags, u.id); err != nil {
+			return err
 		}
 	}
 	return nil

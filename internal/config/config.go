@@ -73,7 +73,7 @@ type Config struct {
 	MailUser         string
 	MailPassword     string
 	MailFolder       string
-	MailSenders      []string // klein geschrieben: Adressen oder Domains
+	MailSenders      []string // persönliche Absender (nie Werbung), klein geschrieben: Adressen oder Domains
 	MailIntervalMins int      // 0 = nur von Hand
 	MailSinceDays    int
 	// Versand über dasselbe Konto (Funktion folgt): SMTP; leerer Benutzer/Passwort = die des IMAP-Zugangs.

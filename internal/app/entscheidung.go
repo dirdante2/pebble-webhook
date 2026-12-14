@@ -35,7 +35,8 @@ var (
 	decisionContents = []decisionOption{
 		{"film", "Film", "Ein Kinofilm oder Spielfilm."},
 		{"serie", "Serie", "Eine Fernseh- oder Streamingserie."},
-		{"buch", "Buch", "Ein Buch, Hörbuch oder Comic."},
+		{"buch", "Buch", "Ein gedrucktes oder E-Book, Roman, Sachbuch oder Comic zum Lesen."},
+		{"hoerbuch", "Hörbuch", "Ein Hörbuch oder Hörspiel zum Anhören."},
 		{"musik", "Musik", "Ein Lied, Album, Künstler oder Podcast."},
 		{"spiel", "Spiel", "Ein Videospiel oder Brettspiel."},
 		{"einkauf", "Einkauf", "Etwas, das gekauft oder besorgt werden soll."},

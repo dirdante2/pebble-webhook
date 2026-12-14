@@ -85,6 +85,22 @@ func audioState(j *store.Job) string {
 	return "da"
 }
 
+// previewText: Vorschau einer Karte aus dem bereinigten Wortlaut der Auswertung; nur ohne ihn (Altbestand,
+// noch nicht ausgewertet) aus dem Rohtranskript.
+func previewText(j *store.Job) string {
+	switch j.Mode {
+	case "diktat":
+		if d := parseDictation(j.Result); d != nil && strings.TrimSpace(d.Notiz) != "" {
+			return d.Notiz
+		}
+	case "planung":
+		if p := parsePlan(j.Result); p != nil && strings.TrimSpace(p.Notiz) != "" {
+			return p.Notiz
+		}
+	}
+	return j.Transcript
+}
+
 func (a *App) jobSummary(j *store.Job) map[string]any {
 	// Das Datum steht in der Web-App unter dem Titel, nicht darin.
 	title := shortTitle(j.Title)
@@ -94,8 +110,10 @@ func (a *App) jobSummary(j *store.Job) map[string]any {
 	m := map[string]any{
 		"gelesen": j.ReadAt != 0, "loeschbar": true,
 		"typ": "eintrag", "id": j.ID, "modus": j.Mode, "quelle": j.Source, "test": j.IsTest, "aufgenommen": j.RecordedAt,
-		"eingegangen": j.ReceivedAt, "titel": title, "vorschau": store.Preview(j.Transcript, 160), "status": jobStatus(j),
+		"eingegangen": j.ReceivedAt, "titel": title, "vorschau": store.Preview(previewText(j), 160), "status": jobStatus(j),
 		"planung": j.PlanningID, "runde": j.RoundNo, "geaendert": j.UpdatedAt,
+		// neu_ab: ab wann der Eintrag als neu zählt – Eingang oder spätere Änderung durch System, KI oder MCP.
+		"neu_ab": max(j.ReceivedAt, j.ChangedAt),
 	}
 	if j.PlanningID == "" {
 		a.addTags(m, "job", j.ID)
@@ -187,15 +205,17 @@ func (a *App) planningSummary(p *store.Planning, rounds []*store.Job) map[string
 	}
 	changed := p.UpdatedAt
 	read := true
+	newFrom := last.ReceivedAt
 	for _, r := range rounds {
 		changed = max(changed, r.UpdatedAt)
 		read = read && r.ReadAt != 0
+		newFrom = max(newFrom, r.ChangedAt)
 	}
 	m := map[string]any{
 		"gelesen": read, "loeschbar": true,
 		"typ": "planung", "id": p.ID, "modus": "planung", "titel": title, "planung_status": p.Status, "runden": len(rounds),
-		"aufgenommen": last.RecordedAt, "eingegangen": last.ReceivedAt, "vorschau": store.Preview(last.Transcript, 160),
-		"quelle": last.Source, "status": jobStatus(last), "geaendert": changed,
+		"aufgenommen": last.RecordedAt, "eingegangen": last.ReceivedAt, "vorschau": store.Preview(previewText(last), 160),
+		"quelle": last.Source, "status": jobStatus(last), "geaendert": changed, "neu_ab": newFrom,
 	}
 	if p.Nr > 0 {
 		m["nr"] = p.Nr
@@ -412,26 +432,45 @@ func (a *App) handleHistory(w http.ResponseWriter, r *http.Request) {
 	if more {
 		refs = refs[:limit]
 	}
+	// vor_naechste: Zeitpunkt des letzten Eintrags dieser Seite (Planungen zählen mit ihrer jüngsten Runde).
+	cursor := int64(0)
+	if len(refs) > 0 {
+		cursor = refs[len(refs)-1].At
+	}
+	// Erste Seite: dazu ältere Einträge, die seit zuletzt gesehen geändert wurden (System, KI, MCP) und noch
+	// ungelesen sind – sie stehen in der Web-App oben unter „Neu“, auch wenn ihr Eingang weiter zurückliegt.
+	// Der Cursor bleibt beim Eingang: beim Nachladen kommen sie an ihrer Stelle nicht doppelt (die Web-App prüft die Id).
+	if before <= 0 && seit > 0 {
+		have := map[string]bool{}
+		for _, r := range refs {
+			have[r.Kind+":"+r.ID] = true
+		}
+		extra, err := a.DB.HistoryRefs(kind, tags, 0, 100, seit, "ungelesen")
+		if err != nil {
+			writeErr(w, 500, "speicher", "Datenbankfehler")
+			return
+		}
+		for _, r := range extra {
+			if !have[r.Kind+":"+r.ID] {
+				refs = append(refs, r)
+			}
+		}
+	}
 	out := make([]map[string]any, 0, len(refs))
 	for _, ref := range refs {
 		if ref.Kind == "job" {
-			if j, err := a.DB.Job(ref.ID); err == nil {
+			if j, err := a.DB.Job(ref.ID); err == nil && (mode != "offen" || j.DoneAt == 0) {
 				out = append(out, a.jobSummary(j))
 			}
 			continue
 		}
 		p, err := a.DB.Planning(ref.ID)
-		if err != nil {
+		if err != nil || mode == "offen" && p.Status == "geschlossen" {
 			continue
 		}
 		if rounds, err := a.DB.Rounds(p.ID); err == nil && len(rounds) > 0 {
 			out = append(out, a.planningSummary(p, rounds))
 		}
-	}
-	// vor_naechste: Zeitpunkt des letzten Eintrags dieser Seite (Planungen zählen mit ihrer jüngsten Runde).
-	cursor := int64(0)
-	if len(refs) > 0 {
-		cursor = refs[len(refs)-1].At
 	}
 	resp := map[string]any{"eintraege": out, "mehr": more, "vor_naechste": cursor, "fragen_offen": total, "zahlen": counts, "neu": newCounts, "besuch_pause_minuten": a.Cfg.VisitGapMinutes}
 	maps.Copy(resp, termine)

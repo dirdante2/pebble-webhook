@@ -9,6 +9,22 @@ Version numbers X.Y.Z:
 
 Own builds show X.Y.Z.A: **A** is a local build counter (one per deployed change, starting at 1 for every new X.Y.Z); it never appears in Git or releases, so one version can collect several changes.
 
+## [5.2.0] - 2026-12-14
+
+### Added
+- Shipments: city of the delivery address as tag on the note (schema 12, existing shipments too); shown after list items.
+- Category "Audiobook" (Hörbuch).
+
+### Changed
+- Mail inbox reads every mail; "Personal senders" (MAIL_SENDERS) and forwarded mails (Fwd:/WG:) are never dropped as ads.
+- Changes by system, AI or MCP mark a note unread again and show it under "New" (schema 13, jobs.changed_at).
+- New shipment status or delivery day marks the shipment new again.
+- "New" shows only open entries.
+- Card preview uses the cleaned text of the evaluation.
+
+### Fixed
+- Spoken notes with fewer than two words count as misfire, discarded without AI.
+
 ## [5.1.0] - 2026-12-01
 
 ### Added
