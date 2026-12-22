@@ -25,11 +25,12 @@
   <button type="button" class="neuknopf" id="neuknopf" aria-label="Notiz aufnehmen" title="Notiz aufnehmen" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></button>
 </header>
 <dialog id="menue" class="menue" aria-label="Menü"><nav id="nav"></nav></dialog>
-<div id="offline" class="hinweis warn" hidden>Offline – gezeigt wird der zuletzt geladene Stand. Aktionen werden vorgemerkt.</div>
+<div id="offline" class="hinweis warn verbindung" role="status" hidden><span id="offlinetext">Offline – gezeigt wird der zuletzt geladene Stand. Aktionen werden vorgemerkt.</span><button type="button" class="btn klein" id="offlineknopf" hidden>Jetzt versuchen</button></div>
 <div id="versionskarte" class="karte versionskarte" hidden></div>
 <div id="ringkarte" class="karte versionskarte ringkarte" hidden></div>
 <div id="speicherkarte" class="karte versionskarte speicherwarnung" hidden></div>
 <main id="seite"><p class="leer">Lädt …</p></main>
+<nav id="leiste" class="schnellleiste" aria-label="Schnellzugriff" hidden></nav>
 <div id="meldung" class="meldung" hidden role="status"></div>
 <script type="application/json" id="woerter">__WOERTER__</script>
 <script type="module" src="/app.js?v=__V__"></script>

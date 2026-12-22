@@ -9,6 +9,21 @@ Version numbers X.Y.Z:
 
 Own builds show X.Y.Z.A: **A** is a local build counter (one per deployed change, starting at 1 for every new X.Y.Z); it never appears in Git or releases, so one version can collect several changes.
 
+## [5.3.0] - 2026-12-22
+
+### Added
+- Quick bar at the bottom of every page: up to three menu links with a counter for new entries.
+- Quick bar settings (Account → Quick bar): three slots, tap a slot and fill it with +, drag to reorder, collapsible list of all menu links.
+
+### Fixed
+- Weak connection no longer shows "Offline" at once: reads retry up to 3 times with 20 s timeout.
+
+### Changed
+- Offline: retry every 10 s while the page is visible; notice with countdown, queued actions and "Try now".
+- Shipments: finer groups (overdue/problem, ready for pickup, delivered, out for delivery, shipped, ordered) in history and order lists.
+- Order lists show the same status badges as history, incl. "overdue".
+- Recordings and planning rounds under 3 words are discarded as misfires; text in asterisks (e.g. *Music*) does not count.
+
 ## [5.2.0] - 2026-12-14
 
 ### Added

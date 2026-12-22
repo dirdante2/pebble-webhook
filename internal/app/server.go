@@ -176,6 +176,7 @@ func (s *System) Handler() http.Handler {
 	// Kalender-Abo (iCal): ohne Sitzung, geschützt durch den geheimen Link.
 	mux.HandleFunc("GET "+pathCalendar+"/{datei}", s.handleCalendarFeed)
 	mux.HandleFunc("PUT /api/darstellung", u((*App).handleDarstellungSave))
+	mux.HandleFunc("PUT /api/leiste", u((*App).handleLeisteSave))
 	mux.HandleFunc("DELETE /api/tags/{name}", u((*App).handleDeleteTag))
 	mux.HandleFunc("POST /api/eintraege/{id}/tags", uf(func(a *App) http.HandlerFunc { return a.handleSetTags("job") }))
 	mux.HandleFunc("POST /api/planungen/{id}/tags", uf(func(a *App) http.HandlerFunc { return a.handleSetTags("planung") }))
@@ -377,7 +378,7 @@ func (f *staticFile) serve(w http.ResponseWriter, r *http.Request, immutable boo
 // shellTexts: feste Texte in index.html, die je Sprache ersetzt werden.
 var shellTexts = []string{"Offline – gezeigt wird der zuletzt geladene Stand. Aktionen werden vorgemerkt.",
 	"Alle Einträge durchsuchen …", "Menü öffnen", "Volltextsuche",
-	"Nach Tags filtern", "Suche löschen", "Sprachnotizen", "Menü", "Lädt …"}
+	"Nach Tags filtern", "Suche löschen", "Sprachnotizen", "Menü", "Lädt …", "Jetzt versuchen"}
 
 func localizeShell(src []byte, lang string) []byte {
 	s := string(src)

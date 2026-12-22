@@ -4,6 +4,21 @@ Summarised notes for **beta** and **stable** releases. Each section lists only w
 
 A tag `vX.Y.Z-stable` (stable; before 1.33.5 `vX.Y.Z`) or `vX.Y.Z-beta` (beta) needs a section `## [X.Y.Z]` or `## [X.Y.Z-beta]` here; the release workflow uses it as the release notes.
 
+## [5.3.0] - 2026-12-22
+
+### Quick bar
+- Bar at the bottom of every page: up to three menu links with a counter for new entries.
+- Settings (Account → Quick bar): tap a slot, fill it with +, drag to reorder; all slots empty hides the bar.
+
+### Offline
+- Weak connection: reads retry before "Offline" appears; then retry every 10 s with countdown, queued actions and "Try now".
+
+### Shipments
+- Finer groups in history and order lists, with the same status badges incl. "overdue".
+
+### Other
+- Recordings and planning rounds under 3 words are discarded as misfires; text in asterisks does not count.
+
 ## [5.2.0] - 2026-12-14
 
 ### Mail

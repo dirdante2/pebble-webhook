@@ -1193,6 +1193,10 @@ func (a *App) itemJSON(it *store.ListItem) map[string]any {
 		m["auszeichnung"] = map[string]string{"icon": mk.Icon, "farbe": mk.Color, "text": mk.Label}
 		m["anzeige"] = mk.Rest
 	}
+	if it.ShipmentID != "" && it.ShipStatus != "" {
+		// Stand für Badge und Gruppen der Listen-Seite (gleiche Rechnung wie im Verlauf, z. B. „überfällig“).
+		m["sendung"] = map[string]any{"status": it.ShipStatus, "status_name": shipStatusName(a, it.ShipStatus), "erwartet": it.ShipExpected, "status_zeit": it.ShipStatusAt}
+	}
 	if it.ShipmentID != "" {
 		if c := store.ShipCity(it.ShipAddr); c != "" {
 			m["ort"] = c

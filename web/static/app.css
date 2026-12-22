@@ -74,6 +74,7 @@ a.karte { display: block; color: inherit; text-decoration: none; }
 .badge.fertig { color: var(--gut); } .badge.in_arbeit, .badge.wiederholung { color: var(--warn); } .badge.fehler { color: var(--schlecht); }
 
 .hinweis { border-left: 4px solid var(--akzent); background: var(--flaeche); padding: .6rem .8rem; border-radius: 6px; margin: .7rem 0; font-size: .93rem; }
+.hinweis.verbindung { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; } .hinweis.verbindung[hidden] { display: none; } .hinweis.verbindung > span { flex: 1 1 12rem; min-width: 0; } .hinweis.verbindung .btn[hidden] { display: none; }
 .hinweis.warn { border-color: var(--warn); } .hinweis.schlecht { border-color: var(--schlecht); } .hinweis.gut { border-color: var(--gut); }
 #offline { margin: 0; border-radius: 0; }
 .wortlaut { white-space: pre-wrap; }
@@ -171,7 +172,7 @@ textarea { min-height: 9rem; resize: vertical; }
 @media (prefers-reduced-motion: reduce) { .punkt { animation: none; } }
 
 .meldung {
-  position: fixed; left: 50%; bottom: calc(1rem + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  position: fixed; left: 50%; bottom: calc(1rem + var(--leistehoehe, 0rem) + env(safe-area-inset-bottom)); transform: translateX(-50%);
   max-width: calc(100vw - 2rem); background: var(--text); color: var(--bg); padding: .6rem 1rem; border-radius: 10px; z-index: 10;
   font-size: .93rem;
 }
@@ -356,7 +357,7 @@ dialog.drawer[open] { animation: hoch .18s ease-out; }
 .auswahl .karte.gewaehlt { border-color: var(--akzent); box-shadow: inset 0 0 0 2px var(--akzent); }
 .auswahl #liste { padding-bottom: 4.5rem; }
 .wahlleiste {
-  position: fixed; inset: auto 0 0 0; z-index: 6; display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center;
+  position: fixed; inset: auto 0 0 0; z-index: 7; display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center;
   padding: .6rem .75rem calc(.6rem + env(safe-area-inset-bottom)); background: var(--flaeche); border-top: 1px solid var(--linie);
 }
 .wahlleiste[hidden], .werkzeug[hidden], .btn-group[hidden] { display: none; }
@@ -1181,3 +1182,51 @@ button.zustellfoto .bildname { position: absolute; left: 0; right: 0; bottom: 0;
 .iconknopf:hover, .iconknopf:focus-visible { border-color: var(--linie); color: var(--akzent); }
 .iconknopf.gefahr:hover, .iconknopf.gefahr:focus-visible { color: var(--schlecht); }
 .unsichtbar { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Leiste unten: bis zu drei Links mit Zähler, auf jeder Seite (Auswahl /konto/leiste) */
+body.mitleiste { --leistehoehe: 4.1rem; padding-bottom: calc(var(--leistehoehe) + env(safe-area-inset-bottom)); }
+.mitleiste .wahlleiste { bottom: calc(var(--leistehoehe) + env(safe-area-inset-bottom)); padding-bottom: .6rem; }
+.schnellleiste { position: fixed; inset: auto 0 0 0; z-index: 5; display: flex; justify-content: center; height: calc(var(--leistehoehe) + env(safe-area-inset-bottom));
+  padding: 0 .25rem env(safe-area-inset-bottom); background: var(--flaeche); border-top: 1px solid var(--linie); }
+.schnellleiste[hidden] { display: none; }
+.schnellleiste a { position: relative; flex: 1 1 0; min-width: 0; max-width: 15rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .15rem;
+  color: var(--leise); font-size: .78rem; font-weight: 600; text-decoration: none; -webkit-tap-highlight-color: transparent; }
+.schnellleiste a.aktiv { color: var(--akzent); }
+.schnellleiste a.aktiv::before { content: ""; position: absolute; top: -1px; width: 2.75rem; height: 3px; border-radius: 0 0 3px 3px; background: var(--akzent); }
+.schnellleiste a:focus-visible { outline: 2px solid var(--akzent); outline-offset: -3px; border-radius: 10px; }
+.leisteicon { position: relative; }
+.leisteicon svg { display: block; width: 1.5rem; height: 1.5rem; }
+.leisteicon .zaehler { white-space: nowrap; overflow-wrap: normal; width: max-content; position: absolute; left: 1.15rem; top: -.4rem; min-width: 1.2rem; padding: 0 .3rem; line-height: 1.2rem; font-size: .74rem; font-weight: 650; background: var(--akzent); color: var(--akzent-text); box-shadow: 0 0 0 2px var(--flaeche); }
+.leistename { max-width: 100%; padding: 0 .25rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (min-width: 1100px) { body.mitmenue .schnellleiste, body.mitmenue .wahlleiste { left: 17rem; } }
+
+/* Einstellungsseite: drei Plätze (bleiben beim Scrollen oben), darunter die einklappbare Liste */
+.leisteplaetze { position: sticky; top: calc(3.9rem + env(safe-area-inset-top)); z-index: 3; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; margin: .4rem -1rem .6rem; padding: .8rem 1rem .6rem; background: var(--bg); }
+.leisteplatz { position: relative; border: 2px solid var(--linie); border-radius: 16px; background: var(--flaeche); }
+.leisteplatz:not(.frei) { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.leisteplatz.ziehen { z-index: 2; opacity: .85; box-shadow: 0 6px 18px rgb(0 0 0 / .35); }
+.leisteplatz.ziehen .platzknopf { cursor: grabbing; }
+.einfuegelinie { position: absolute; z-index: 3; top: .6rem; bottom: .4rem; width: 4px; margin-left: -2px; border-radius: 2px; background: var(--akzent); pointer-events: none; }
+.einfuegelinie[hidden] { display: none; }
+.leisteplatz.frei { border-style: dashed; }
+.leisteplatz.frei:not(.gewaehlt) { border-color: var(--leise); background: none; }
+.leisteplatz.gewaehlt { border-color: var(--akzent); box-shadow: 0 0 0 1px var(--akzent); background: color-mix(in srgb, var(--akzent) 14%, var(--flaeche)); }
+.platzknopf { width: 100%; min-height: 5.6rem; padding: .5rem .3rem; border: 0; background: none; color: inherit; font: inherit; font-size: .8rem; font-weight: 650; line-height: 1.2; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .35rem; border-radius: 14px; }
+.platzknopf svg { width: 1.7rem; height: 1.7rem; }
+.platzknopf span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.platzknopf small { color: var(--warn); font-weight: 500; }
+.platzweg { position: absolute; top: -.95rem; right: -.95rem; width: 2.75rem; height: 2.75rem; display: grid; place-items: center; padding: 0; border: 0; background: none; cursor: pointer; }
+.platzweg span { width: 1.45rem; height: 1.45rem; border-radius: 50%; background: var(--text); color: var(--bg); font-size: 1.1rem; line-height: 1.35rem; text-align: center; }
+.leisteverfuegbar summary { color: var(--text); font-weight: 650; padding: .55rem 0; }
+.leisteverfuegbar > summary { font-size: 1.02rem; }
+.leisteverfuegbar, .leisteverfuegbar details { margin: 0; font-size: 1rem; }
+.leisteverfuegbar > .karte { padding: .1rem .8rem; margin-top: 0; }
+.leisteverfuegbar details + details { border-top: 1px solid var(--linie); }
+.leisteverfuegbar details > summary { font-size: .92rem; }
+.leisteverfuegbar ul { list-style: none; margin: 0; padding: 0 0 .3rem; }
+.leistezeile { display: flex; align-items: center; gap: .6rem; min-height: 3.25rem; margin: 0; }
+.leistezeile > svg { width: 1.4rem; height: 1.4rem; flex: none; }
+.leistetext { flex: 1; min-width: 0; font-weight: 600; }
+.leisteplus.btn { width: 2.75rem; min-height: 2.75rem; padding: 0; flex: none; border-color: var(--akzent); color: var(--akzent); font-size: 1.5rem; line-height: 1; }
+.leisteplus.btn:active { background: var(--akzent); color: var(--akzent-text); }

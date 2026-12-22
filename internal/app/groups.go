@@ -523,6 +523,10 @@ func (a *App) handleGroupEdit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "speicher", "Datenbankfehler")
 		return
 	}
+	if err := a.leisteGroup(old, name); err != nil {
+		writeErr(w, 500, "speicher", "Datenbankfehler")
+		return
+	}
 	if old != name {
 		a.observe("korrektur", fmt.Sprintf("Korrektur: Die Gruppe „%s“ heißt jetzt „%s“.", old, name))
 	}
@@ -551,6 +555,10 @@ func (a *App) handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if conflict != "" {
 		writeErr(w, http.StatusConflict, "doppelt", a.Tf("Die Liste „%s“ gibt es schon ohne Gruppe; erst umbenennen oder verschieben", conflict))
+		return
+	}
+	if err := a.leisteGroup(name, ""); err != nil {
+		writeErr(w, 500, "speicher", "Datenbankfehler")
 		return
 	}
 	a.observe("korrektur", fmt.Sprintf("Korrektur: Die Gruppe „%s“ hat der Nutzer aufgelöst; ihre Listen gehören zu keiner Gruppe.", name))

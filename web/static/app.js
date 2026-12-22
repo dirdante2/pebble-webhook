@@ -110,6 +110,9 @@ class ApiFehler extends Error {
   constructor(status, code, msg) { super(msg); this.status = status; this.code = code; }
 }
 class NetzFehler extends Error {}
+// Verbindung: GET bis zu GET_VERSUCHE mal (Pausen GET_PAUSEN), je Versuch höchstens GET_FRIST ms; offline Prüfung alle PRUEF_TAKT ms.
+const GET_VERSUCHE = 3, GET_PAUSEN = [1000, 3000], GET_FRIST = 20000, PRUEF_TAKT = 10000;
+const schwach = new Map(); // Pfad → laufender Versuch (ab 2) für den Hinweis „Verbindung schwach“
 
 async function api(pfad, opt = {}) {
   const kopf = { 'X-App': '1', 'X-Sprache': SPRACHE, ...(opt.headers || {}) };
@@ -119,15 +122,35 @@ async function api(pfad, opt = {}) {
     kopf['Content-Type'] = 'application/json';
   }
   let antwort;
-  try {
-    // keepalive: Schreibaufrufe (z. B. vorgemerkte Wisch-Aktionen beim Verlassen der Seite) laufen auch beim Neuladen zu Ende.
-    // Nur für kleine JSON-Rümpfe – der Browser begrenzt keepalive auf 64 KB.
-    const keepalive = (opt.method || 'GET') !== 'GET' && (body === undefined || (typeof body === 'string' && body.length < 60000));
-    antwort = await fetch(pfad, { method: opt.method || 'GET', headers: kopf, body, credentials: 'same-origin', keepalive });
-  } catch (e) {
-    setzeNetz(false);
-    throw new NetzFehler(tx('Keine Verbindung'));
+  const methode = opt.method || 'GET', lesen = methode === 'GET';
+  // keepalive: Schreibaufrufe (z. B. vorgemerkte Wisch-Aktionen beim Verlassen der Seite) laufen auch beim Neuladen zu Ende.
+  // Nur für kleine JSON-Rümpfe – der Browser begrenzt keepalive auf 64 KB.
+  const keepalive = !lesen && (body === undefined || (typeof body === 'string' && body.length < 60000));
+  // Schwaches Netz: ein abgebrochener Abruf heißt noch nicht offline. GET mit Frist und bis zu GET_VERSUCHE Versuchen;
+  // opt.einmal (Prüfung alle 10 s) nur ein Versuch. Schreibaufrufe wiederholt der Ausgang; ihr Fehler allein heißt nicht offline,
+  // das entscheidet eine Sitzungsabfrage mit Wiederholung.
+  const versuche = lesen && !opt.einmal ? GET_VERSUCHE : 1;
+  for (let versuch = 1; ; versuch++) {
+    const abbruch = lesen ? new AbortController() : null;
+    const frist = abbruch ? setTimeout(() => abbruch.abort(), GET_FRIST) : 0;
+    try {
+      antwort = await fetch(pfad, { method: methode, headers: kopf, body, credentials: 'same-origin', keepalive, signal: abbruch?.signal });
+      clearTimeout(frist);
+      break;
+    } catch (e) {
+      clearTimeout(frist);
+      if (versuch >= versuche) {
+        schwach.delete(pfad);
+        if (lesen || !navigator.onLine) setzeNetz(false);
+        else if (netzDa) api('/api/sitzung').catch(() => {});
+        throw new NetzFehler(tx('Keine Verbindung'));
+      }
+      schwach.set(pfad, versuch + 1);
+      maleVerbindung();
+      await new Promise((ok) => setTimeout(ok, GET_PAUSEN[versuch - 1]));
+    }
   }
+  if (schwach.delete(pfad)) maleVerbindung();
   setzeNetz(true);
   let daten = null;
   try { daten = await antwort.json(); } catch (e) { /* leer */ }
@@ -467,6 +490,7 @@ async function sendeAusgang() {
     }
   } finally {
     sendetGerade = false;
+    if (istOffline()) zaehleVorgemerkt();
   }
   if (nochmalSenden) return sendeAusgang();
   if (aktuell?.name === 'verlauf') zeigeAusgang();
@@ -570,6 +594,7 @@ const routen = [
   [/^\/pebble$/, 'pebble', zeigePebble],
   [/^\/status\/tags$/, 'tagsVerwalten', zeigeTagsVerwalten],
   [/^\/konto\/theme$/, 'darstellung', zeigeDarstellung],
+  [/^\/konto\/leiste$/, 'leiste', zeigeLeiste],
   [/^\/status\/darstellung$/, 'umzug', () => geheZu('/konto/theme', true)],
   [/^\/status\/joplin$/, 'joplin', zeigeJoplin],
   [/^\/konto\/benachrichtigungen$/, 'benachrichtigungen', zeigeBenachrichtigungen],
@@ -1050,6 +1075,7 @@ const PUNKT_FARBE = { neutral: 'neutral', gut: 'fertig', warn: 'in_arbeit', schl
 const punktText = (p) => {
   const m = p.auszeichnung, ort = p.ort ? T` <span class="leise">(${esc(p.ort)})</span>` : '';
   if (!m) return esc(p.text) + ort;
+  if (p.sendung) return T`${sendungBadge(p.sendung, PUNKT_ICONS[m.icon] || '')} ${esc(p.anzeige ?? p.text)}${ort}`;
   return T`<span class="badge ${PUNKT_FARBE[m.farbe] || 'neutral'} lpmarke">${PUNKT_ICONS[m.icon] || ''}${esc(m.text)}</span> ${esc(p.anzeige ?? p.text)}${ort}`;
 };
 
@@ -1088,7 +1114,7 @@ function karte(e) {
     <div class="zeile"><span>${nrHtml(e.nr)}${t ? T`<span class="badge termin">${terminArt(e.termin)}</span>` : e.sendungen ? T`<span class="badge termin">Sendung</span>` : e.aktion ? T`<span class="badge termin">Aktion</span> ${agentBadge(e.aktion)}` : T`<span class="badge ${esc(e.modus)}">${esc(MODUS[e.modus] || e.modus)}</span>${runde}`} ${planung && !zu ? planungZeichen(e.planung_status === 'offen') : ''}${e.liste ? T` <span class="badge liste">${esc(listenName(e.liste))}</span>${e.liste.erledigt && !zu ? ` ${erledigtZeichen}` : ''}` : ''}${e.doppelt ? T` <span class="badge doppelt">${e.doppelt.nr ? tx('Doppelt #{0}', e.doppelt.nr) : tx('Doppelt')}</span>` : ''}</span>
       <span class="kartenzeit">${stand}<span class="leise">${kartenZeit(e.aufgenommen)}</span></span></div>
     <div class="titel">${esc(e.titel || tx('Ohne Titel'))}</div>
-    ${e.besetzung && !zu ? T`<div class="besetzung klein">${esc(e.besetzung)}</div>` : ''}${zu ? '' : termin}${zu ? '' : e.sendungen ? sendungVorschau(e.sendungen) : vorschau}${!zu && (e.tags?.length || e.sendungen) ? T`<div class="tags">${(e.sendungen || []).map((s) => T`<span class="tagchip stand-${sendungKlasse(s)}"${sendungUeberfaellig(s) ? T` title="${esc(tx('Erwartet {0} – seitdem kein neuer Stand', sendungTag(s.erwartet)))}"` : ''}>${esc(s.status_name || s.status)}${sendungUeberfaellig(s) ? T` · ${tx('überfällig')}` : ''}</span>`).join('')}${(e.tags || []).map((t) => T`<span class="tagchip">${esc(t)}</span>`).join('')}</div>` : ''}${fehler}
+    ${e.besetzung && !zu ? T`<div class="besetzung klein">${esc(e.besetzung)}</div>` : ''}${zu ? '' : termin}${zu ? '' : e.sendungen ? sendungVorschau(e.sendungen) : vorschau}${!zu && (e.tags?.length || e.sendungen) ? T`<div class="tags">${(e.sendungen || []).map((s) => T`<span class="tagchip stand-${sendungKlasse(s)}"${sendungStandTitel(s)}>${esc(sendungStandText(s))}</span>`).join('')}${(e.tags || []).map((t) => T`<span class="tagchip">${esc(t)}</span>`).join('')}</div>` : ''}${fehler}
     ${e.fragen ? T`<div class="fragezeile"><span class="badge frage">${fragenText(e.fragen)}</span><span class="btn klein haupt" role="button" data-fragen="${e.id}" data-ftyp="${planung ? 'planung' : 'eintrag'}">Beantworten</span></div>` : ''}</a>`;
 }
 
@@ -1291,17 +1317,10 @@ function terminListeHtml(eintraege) {
 
 // Sendungen nach Stand gruppiert, je Gruppe der neueste Stand oben; Erledigte zuletzt.
 function sendungListeHtml(eintraege) {
-  const stand = (e) => e.sendungen?.[0]?.status || '';
   const zeitVon = (e) => e.sendungen?.[0]?.status_zeit || e.eingegangen;
-  const sortiert = [...eintraege].sort((a, b) => zeitVon(b) - zeitVon(a));
-  const offen = sortiert.filter((e) => !istErledigt(e));
-  const gruppen = [
-    [tx('Zugestellt'), offen.filter((e) => SENDUNG_ANGEKOMMEN.includes(stand(e)))],
-    [tx('Versendet'), offen.filter((e) => SENDUNG_UNTERWEGS.includes(stand(e)))],
-    [tx('Bestellt'), offen.filter((e) => ![...SENDUNG_ANGEKOMMEN, ...SENDUNG_UNTERWEGS].includes(stand(e)))],
-    [tx('Erledigt'), sortiert.filter(istErledigt)],
-  ];
-  const html = gruppen.filter(([, liste]) => liste.length).map(([name, liste]) => T`<div class="tag">${name}</div>${liste.map(wischKarte).join('')}`).join('');
+  const gruppen = [...sendungGruppiert(eintraege.filter((e) => !istErledigt(e)), (e) => e.sendungen?.[0], zeitVon),
+    [tx('Erledigt'), eintraege.filter(istErledigt).sort((a, b) => zeitVon(b) - zeitVon(a))]];
+  const html = gruppen.filter(([, liste]) => liste.length).map(([name, liste, alarm]) => T`<div class="tag${alarm ? ' alarm' : ''}">${name}</div>${liste.map(wischKarte).join('')}`).join('');
   return html || T('<p class="leer">Keine Einträge vorhanden.</p>');
 }
 
@@ -3129,10 +3148,17 @@ async function zeigeListe(id) {
     const passend = (p) => passtTags(p, tags);
     const kuerzlich = fertig.filter((p) => p.erledigt > l.vergangen_vor && passend(p)), vergangen = fertig.filter((p) => p.erledigt <= l.vergangen_vor && passend(p));
     const aktiv = [...offen.filter(passend), ...kuerzlich];
+    // Bestellungen: offene Sendungspunkte nach Stand gruppiert wie im Verlauf; Punkte ohne Sendung oben ohne Überschrift.
+    const punkteHtml = (o, k) => {
+      if (!l.punkte.some((p) => p.sendung)) return [...o, ...k].map(punkt).join('');
+      const gruppen = [...sendungGruppiert(o.filter((p) => p.sendung), (p) => p.sendung, (p) => p.sendung.status_zeit || p.angelegt), [tx('Erledigt'), k]];
+      return o.filter((p) => !p.sendung).map(punkt).join('')
+        + gruppen.filter(([, liste]) => liste.length).map(([name, liste, alarm]) => T`<div class="tag${alarm ? ' alarm' : ''}">${name}</div>${liste.map(punkt).join('')}`).join('');
+    };
     seite.innerHTML = T`${krumen([[tx('Listen'), '/listen'], [gruppenTitel(l.projekt), gruppenPfad(l.projekt)], [`${l.nr ? `L${l.nr} ` : ''}${l.name}`]])}
       <h1>${listenNr(l)}${esc(l.name)}</h1><div class="leise">${l.projekt ? T`Gruppe ${esc(l.projekt)} · ` : ''}${offen.length} offen · ${fertig.length} erledigt</div>
       ${l.beschreibung ? T`<p class="leise">${esc(l.beschreibung)}</p>` : ''}<div id="tagleiste" class="tagleiste" hidden></div>
-      ${aktiv.length ? aktiv.map(punkt).join('') : T`<p class="leer">${tags.length ? tx('Keine offenen Punkte mit diesen Tags.') : fertig.length ? tx('Alles erledigt.') : tx('Die Liste ist leer.')}</p>`}
+      ${aktiv.length ? punkteHtml(offen.filter(passend), kuerzlich) : T`<p class="leer">${tags.length ? tx('Keine offenen Punkte mit diesen Tags.') : fertig.length ? tx('Alles erledigt.') : tx('Die Liste ist leer.')}</p>`}
       ${vergangen.length ? T`<div class="leiste"><button class="btn klein" data-vergangen="1">${vergangeneZeigen ? tx('Vergangene ausblenden') : T`Vergangene anzeigen (${vergangen.length})`}</button></div>
         ${vergangeneZeigen ? T`<h2>Vergangen</h2>${vergangen.map(punkt).join('')}` : ''}` : ''}
       <div class="leiste">${l.joplin_id ? T`<a class="btn" href="joplin://x-callback-url/openNote?id=${esc(l.joplin_id)}" target="_self">In Joplin öffnen</a>` : ''}<a class="btn" href="/liste/${id}/bearbeiten">Bearbeiten</a><button class="btn gefahr" data-liste-weg="1">Liste löschen</button></div>`;
@@ -4921,7 +4947,7 @@ const statusReiter = (aktiv) => T`<nav class="btn-group unter reiter4" aria-labe
 
 // Reiter der Benutzereinstellungen (Buttongruppe wie unter Status).
 const kontoReiter = (aktiv) => T`<nav class="btn-group unter reiter4" aria-label="${esc(tx('Benutzer'))}">${[['konto', '/konto', tx('Übersicht')], ['pebble', '/pebble', tx('Pebble-App')],
-  ['benachrichtigungen', '/konto/benachrichtigungen', tx('Push')], ['kalender', '/konto/kalender', tx('Kalender')], ['email', '/konto/email', tx('E-Mail')], ['webhooks', '/konto/webhooks', tx('Webhooks')], ['agent', '/konto/agent', tx('Agent')], ['darstellung', '/konto/theme', tx('Theme')]]
+  ['benachrichtigungen', '/konto/benachrichtigungen', tx('Push')], ['kalender', '/konto/kalender', tx('Kalender')], ['email', '/konto/email', tx('E-Mail')], ['webhooks', '/konto/webhooks', tx('Webhooks')], ['agent', '/konto/agent', tx('Agent')], ['darstellung', '/konto/theme', tx('Theme')], ['leiste', '/konto/leiste', tx('Leiste')]]
   .filter(([n]) => !ROUTEN_FUNKTION[n] || funktionAn(ROUTEN_FUNKTION[n]))
   .map(([n, href, text]) => T`<a class="btn${n === aktiv ? ' aktiv' : ''}" href="${href}"${n === aktiv ? ' aria-current="page"' : ''}>${text}</a>`).join('')}</nav>`;
 
@@ -7718,13 +7744,14 @@ async function zeigeEinrichten() {
 const BEREICH = { sendung: 'verlauf', sendungBearbeiten: 'verlauf', zugang: 'status', zugangCode: 'status', nutzer: 'system', nutzerNeu: 'system', einladung: 'system', neuEinladen: 'system', nutzerBearbeiten: 'system', backupHochladen: 'system', systemschluessel: 'system', kalender: 'status', mcp: 'status', ring: 'status', ringBearbeiten: 'status', joplin: 'status', einstellungBearbeiten: 'status', darstellung: 'status', geraetNeu: 'status', tagsVerwalten: 'status', kosten: 'status', papierkorb: 'status', update: 'system', backups: 'system', einstellungen: 'status', einstellungenBearbeiten: 'status', pebble: 'status', gedaechtnis: 'status', gedaechtnisBearbeiten: 'status', liste: 'listen', verschieben: 'listen', listeBearbeiten: 'listen', gruppeBearbeiten: 'listen', eintrag: 'verlauf', planung: 'verlauf', tags: 'verlauf', antwort: 'verlauf', umhaengen: 'verlauf', wortlaut: 'verlauf', einsortieren: 'verlauf', suche: 'verlauf' };
 const lokal = (k, v = '') => { try { return localStorage.getItem(k) ?? v; } catch { return v; } };
 let alleGruppenZeigen = false;
-function maleMenue() {
+// menueTeile: Bereiche des Menüs mit ihren Links (alleGruppen: ohne Kappung auf 5). Je Link id = Schlüssel in der
+// Leiste (leiste.go) und neu = Zahl am Button der Leiste.
+function menueTeile(alleGruppen) {
   const name = aktuell?.name || '';
-  // Notiz oder Planung aus einer Liste geöffnet: Bereich Listen.
-  const bereich = herkunft && DETAIL.includes(name) ? 'listen' : BEREICH[name] || name;
   // Listen-Gruppen [Name, offene Punkte], neueste zuerst; im Menü die letzten 5 und „Ohne Gruppe“.
   let gruppen = [], zahlen = {};
   try { gruppen = JSON.parse(lokal('listen-gruppen', '[]')).filter(Array.isArray); } catch { /* noch nie geladen */ }
+  const alleNeu = gruppen.reduce((n, [, , neu]) => n + (neu || 0), 0);
   let neuZahlen = {};
   try { zahlen = JSON.parse(lokal('verlauf-zahlen', 'null')) || {}; neuZahlen = JSON.parse(lokal('verlauf-neu', 'null')) || {}; } catch { /* noch nie geladen */ }
   // Gelb (gedimmt): neu seit zuletzt gesehen, wie im Verlauf markiert.
@@ -7734,35 +7761,41 @@ function maleMenue() {
   // Mehr als 5 Gruppen: am Ende „Weitere anzeigen“ klappt die übrigen im Menü auf.
   const benannt = gruppen.filter(([g]) => g !== '-').sort((a, b) => leer(a) - leer(b));
   const weitere = benannt.length - 5;
-  gruppen = [...(alleGruppenZeigen ? benannt : benannt.slice(0, 5)), ...gruppen.filter(([g]) => g === '-')]
+  gruppen = [...(alleGruppen ? benannt : benannt.slice(0, 5)), ...gruppen.filter(([g]) => g === '-')]
     .sort((a, b) => leer(a) - leer(b));
   let tagZahl;
   try { tagZahl = JSON.parse(lokal('tag-vorrat', 'null'))?.length; } catch { /* noch nie geladen */ }
   const art = lokal('verlauf-art', 'alles'), gruppe = name === 'listen' && aktuell.arg ? decodeURIComponent(aktuell.arg) : '';
   // Zähler rechts an jedem zählbaren Punkt, auch 0 (dann grau).
   const zahl = (n, still) => (typeof n === 'number' ? T` <span class="zaehler${still || !n ? ' still' : ''}">${n}</span>` : '');
-  const teile = [
-    { id: 'verlauf', name: tx('Verlauf'), href: '/', setze: ['verlauf-art', 'alles'], unter: ARTEN.map(([a, n]) => ({ name: a === 'termin' ? tx('Termine') : n, href: '/', setze: ['verlauf-art', a], an: name === 'verlauf' && art === a, extra: (a === 'fragen' ? '' : neuZahl(neuZahlen[a])) + zahl(zahlen[a] ?? 0, a !== 'fragen') })) },
-    { id: 'listen', name: tx('Listen'), href: '/listen', unter: gruppen.map(([g, offen, neu]) => ({ name: gruppenTitel(g), href: gruppenPfad(g), an: !!gruppe && gruppe.toLowerCase() === g.toLowerCase(), extra: neuZahl(neu) + zahl(offen, true) })).concat(weitere > 0 ? [{ knopf: 'data-menue-gruppen', name: alleGruppenZeigen ? tx('Weniger anzeigen') : tx('Weitere anzeigen ({0})', weitere) }] : []) },
+  return [
+    { id: 'verlauf', name: tx('Verlauf'), href: '/', setze: ['verlauf-art', 'alles'], unter: ARTEN.map(([a, n]) => ({ id: `art:${a}`, neu: a === 'fragen' ? zahlen.fragen : neuZahlen[a], name: a === 'termin' ? tx('Termine') : n, href: '/', setze: ['verlauf-art', a], an: name === 'verlauf' && art === a, extra: (a === 'fragen' ? '' : neuZahl(neuZahlen[a])) + zahl(zahlen[a] ?? 0, a !== 'fragen') })) },
+    { id: 'listen', name: tx('Listen'), href: '/listen', neu: alleNeu, unter: gruppen.map(([g, offen, neu]) => ({ id: `gruppe:${g}`, neu, name: gruppenTitel(g), href: gruppenPfad(g), an: !!gruppe && gruppe.toLowerCase() === g.toLowerCase(), extra: neuZahl(neu) + zahl(offen, true) })).concat(weitere > 0 ? [{ knopf: 'data-menue-gruppen', name: alleGruppenZeigen ? tx('Weniger anzeigen') : tx('Weitere anzeigen ({0})', weitere) }] : []) },
     { id: 'status', name: tx('Einstellungen'), href: '/status', unter: [
-      { name: tx('Status'), href: '/status', an: ['status', 'joplin', 'einstellungen', 'einstellungBearbeiten'].includes(name), extra: audioFehler ? T` <span class="zaehler fehler" title="${tx('{0} Aufnahmen ohne Eintrag', audioFehler)}">${audioFehler}</span>` : '' },
-      { name: tx('Gedächtnis'), href: '/status/gedaechtnis', an: name === 'gedaechtnis' || name === 'gedaechtnisBearbeiten', extra: zahl(offeneVorschlaege) },
-      { name: tx('Tags'), href: '/status/tags', an: name === 'tagsVerwalten', extra: zahl(tagZahl, true) },
-      { name: tx('KI-Kosten'), href: '/status/kosten', an: name === 'kosten' },
-      { name: tx('Papierkorb'), href: '/status/papierkorb', an: name === 'papierkorb', extra: zahl(papierkorbZahl, true) },
+      { id: 'seite:status', neu: audioFehler, name: tx('Status'), href: '/status', an: ['status', 'joplin', 'einstellungen', 'einstellungBearbeiten'].includes(name), extra: audioFehler ? T` <span class="zaehler fehler" title="${tx('{0} Aufnahmen ohne Eintrag', audioFehler)}">${audioFehler}</span>` : '' },
+      { id: 'seite:gedaechtnis', neu: offeneVorschlaege, name: tx('Gedächtnis'), href: '/status/gedaechtnis', an: name === 'gedaechtnis' || name === 'gedaechtnisBearbeiten', extra: zahl(offeneVorschlaege) },
+      { id: 'seite:tags', name: tx('Tags'), href: '/status/tags', an: name === 'tagsVerwalten', extra: zahl(tagZahl, true) },
+      { id: 'seite:kosten', name: tx('KI-Kosten'), href: '/status/kosten', an: name === 'kosten' },
+      { id: 'seite:papierkorb', name: tx('Papierkorb'), href: '/status/papierkorb', an: name === 'papierkorb', extra: zahl(papierkorbZahl, true) },
     ] },
     // System: was für alle Nutzer gilt, nur für Admins (eigene Gruppe unter den Einstellungen).
     ...(istAdmin() ? [{ id: 'system', name: tx('System'), href: '/status/update', unter: [
-      { name: tx('Updates'), href: '/status/update', an: name === 'update', extra: neueVersion ? ` ${updateSymbol}` : '' },
-      { name: tx('Backups'), href: '/status/backups', an: name === 'backups' || name === 'backupHochladen' },
-      { name: tx('Nutzer'), href: '/admin/nutzer', an: ['nutzer', 'nutzerNeu', 'nutzerBearbeiten', 'einladung', 'neuEinladen'].includes(name) },
+      { id: 'seite:update', neu: neueVersion ? 1 : 0, name: tx('Updates'), href: '/status/update', an: name === 'update', extra: neueVersion ? ` ${updateSymbol}` : '' },
+      { id: 'seite:backups', name: tx('Backups'), href: '/status/backups', an: name === 'backups' || name === 'backupHochladen' },
+      { id: 'seite:nutzer', name: tx('Nutzer'), href: '/admin/nutzer', an: ['nutzer', 'nutzerNeu', 'nutzerBearbeiten', 'einladung', 'neuEinladen'].includes(name) },
     ] }] : []),
   ];
+}
+function maleMenue() {
+  const name = aktuell?.name || '';
+  // Notiz oder Planung aus einer Liste geöffnet: Bereich Listen.
+  const bereich = herkunft && DETAIL.includes(name) ? 'listen' : BEREICH[name] || name;
+  const teile = menueTeile(alleGruppenZeigen);
   // Verlauf-Filter ohne Einträge (Zähler 0) sind nicht anklickbar: der Verlauf fiele sonst auf „Alles“ zurück.
   const link = (k, x) => (x.knopf ? T`<button type="button" class="${k} mehr" ${x.knopf}><span>${esc(x.name)}</span></button>` : x.leer && !x.an ? T`<span class="${k} gesperrt" aria-disabled="true"><span>${esc(x.name)}</span>${x.extra || ''}</span>` : linkAktiv(k, x));
   const linkAktiv = (k, x) => T`<a class="${k}${x.an ? ' aktiv' : ''}" href="${x.href}"${x.setze ? T` data-setze="${x.setze[0]}" data-wert="${esc(x.setze[1])}"` : ''}${x.an ? ' aria-current="page"' : ''}><span>${esc(x.name)}</span>${x.extra || ''}</a>`;
   // Fuß: Nutzung, Name (führt zu den Benutzereinstellungen) mit Abmelden rechts, Version und Spenden.
-  const nutzerSeiten = ['agent', 'agentKoppeln', 'agentEinstellungen', 'agentAuftrag', 'pebble', 'konto', 'zugangCode', 'geraetNeu', 'mcp', 'tokenNeu', 'kalender', 'email', 'emailWerbung', 'webhooks', 'webhook', 'benachrichtigungen', 'darstellung'];
+  const nutzerSeiten = ['agent', 'agentKoppeln', 'agentEinstellungen', 'agentAuftrag', 'pebble', 'konto', 'zugangCode', 'geraetNeu', 'mcp', 'tokenNeu', 'kalender', 'email', 'emailWerbung', 'webhooks', 'webhook', 'benachrichtigungen', 'darstellung', 'leiste'];
   const nutzerAktiv = nutzerSeiten.includes(name);
   nav.innerHTML = T`${teile.map((t) => T`<div class="menuegruppe">${link('menuehaupt', { ...t, an: bereich === t.id })}${t.unter.map((u) => link('menueunter', u)).join('')}</div>`).join('')}
     <div class="menuefuss">${ringBalkenHtml()}
@@ -7776,6 +7809,163 @@ function maleMenue() {
   punkt.classList.toggle('vorschlag', !neueVersion && !audioFehler);
   punkt.classList.toggle('fehler', !!audioFehler);
   menueKnopf.title = audioFehler ? tx('{0} Aufnahmen ohne Eintrag', audioFehler) : neueVersion ? T`Update ${versionNr(neueVersion)} verfügbar` : offeneVorschlaege ? T`${offeneVorschlaege} Gedächtnis-Vorschläge` : '';
+  maleLeiste();
+}
+
+// ---------- Leiste unten: bis zu drei Links aus dem Menü mit Zähler, Auswahl unter /konto/leiste ----------
+
+const leisteEl = document.getElementById('leiste');
+const leisteIcon = (d) => T`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const LEISTE_ICON = {
+  'art:alles': 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 8v4.5l3 2', 'art:diktat': 'M5 4h14v11l-5 5H5zM14 20v-5h5M8.5 9h7M8.5 12.5h4',
+  'art:termin': 'M4 6h16v14H4zM4 10.5h16M8 3.5v4M16 3.5v4', 'art:planung': 'M5 5h14v15H5zM9 3v4M15 3v4M8.5 13l2.5 2.5 4.5-5',
+  'art:sendung': 'M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8', 'art:aktion': 'M13 3L5 14h6l-1 7 8-11h-6z',
+  'art:fragen': 'M8.5 9a3.5 3.5 0 1 1 5 3.2c-1 .5-1.5 1.2-1.5 2.3M12 18.5h.01', listen: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01',
+  gruppe: 'M3.5 6h6l2 2.5h9V19h-17z', 'seite:status': 'M3 12h4l3-7 4 14 3-7h4',
+  'seite:gedaechtnis': 'M9 18h6M10 21h4M8.5 15a6 6 0 1 1 7 0v0h-7z', 'seite:tags': 'M4 4h8l8 8-8 8-8-8zM8.5 8.5h.01',
+  'seite:kosten': 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M15 9a3.5 3.5 0 1 0 0 6M7.5 11h5M7.5 13.5h5', 'seite:papierkorb': 'M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5',
+  'seite:update': 'M12 16V4M7 9l5-5 5 5M5 20h14', 'seite:backups': 'M4 5h16v5H4zM4 14h16v5H4zM7.5 7.5h.01M7.5 16.5h.01',
+  'seite:nutzer': 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6M18 14.5a6 6 0 0 1 3.5 5.5',
+  'seite:leiste': 'M4 4h16v16H4zM4 14.5h16M8 17.3h.01M12 17.3h.01M16 17.3h.01',
+  'seite:konto': 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4.5 20.5a7.5 7.5 0 0 1 15 0',
+};
+const leisteSymbol = (id) => leisteIcon(LEISTE_ICON[id.startsWith('gruppe:') ? 'gruppe' : id]);
+// Alle wählbaren Links, gegliedert wie das Seitenmenü: [{ id, name, unter: [{ id, name, href, neu … }] }].
+function leisteAuswahl() {
+  return menueTeile(true).map((t) => ({ id: t.id, name: t.name, unter: [
+    ...(t.id === 'listen' ? [{ ...t, name: tx('Alle Listen'), kurz: t.name, an: aktuell?.name === 'listen' && !aktuell.arg }] : []),
+    ...t.unter.filter((u) => u.id).map((u) => (u.id === 'art:alles' ? { ...u, name: tx('Verlauf') } : u)),
+    ...(t.id === 'status' ? [{ id: 'seite:konto', name: tx('Benutzer'), href: '/konto', an: aktuell?.name === 'konto' },
+      { id: 'seite:leiste', name: tx('Leiste'), href: '/konto/leiste', an: aktuell?.name === 'leiste' }] : [])] }));
+}
+const gleicherPlatz = (a, b) => a.toLowerCase() === b.toLowerCase();
+// Plätze vom Server (/api/zaehler); null = noch nie geladen.
+let leistePlaetze = null;
+// Nicht fertig gespeicherte Änderungen und Änderungsstand: ein älterer Abruf überschreibt keine neuere Auswahl.
+let leisteSpeichert = 0, leisteStand = 0;
+try { leistePlaetze = JSON.parse(lokal('leiste', 'null')); } catch { /* noch nie geladen */ }
+function setzeLeiste(plaetze) {
+  leistePlaetze = plaetze;
+  try { localStorage.setItem('leiste', JSON.stringify(plaetze)); } catch { /* nur Anzeige */ }
+}
+function maleLeiste() {
+  const links = leisteAuswahl().flatMap((t) => t.unter);
+  // Was es gerade nicht gibt (Funktion aus, Gruppe weg, kein Admin), fehlt in der Leiste; die Einstellungsseite nennt es.
+  const da = menueKnopf.hidden ? [] : (leistePlaetze || []).map((id) => id && links.find((l) => gleicherPlatz(l.id, id))).filter(Boolean);
+  leisteEl.hidden = !da.length;
+  document.body.classList.toggle('mitleiste', da.length > 0);
+  leisteEl.innerHTML = da.map((l) => T`<a href="${l.href}"${l.setze ? T` data-setze="${l.setze[0]}" data-wert="${esc(l.setze[1])}"` : ''}${l.an ? ' class="aktiv" aria-current="page"' : ''}>
+    <span class="leisteicon">${leisteSymbol(l.id)}${l.neu > 0 ? T`<span class="zaehler" title="${esc(tx('{0} neu', l.neu))}">${l.neu > 99 ? '99+' : l.neu}</span>` : ''}</span><span class="leistename">${esc(l.kurz || l.name)}</span></a>`).join('');
+}
+
+async function zeigeLeiste() {
+  if (!leistePlaetze) { seite.innerHTML = T('<p class="leer">Lädt …</p>'); await ladeZaehler(); }
+  if (aktuell?.name !== 'leiste') return;
+  if (!leistePlaetze) { seite.innerHTML = T`${kontoReiter('leiste')}<p class="leer">Offline – die Leiste ist noch nicht gespeichert.</p>`; return; }
+  let wahl = Math.max(0, leistePlaetze.indexOf(''));
+  // Auf- und Zugeklapptes merkt sich das Gerät.
+  let zu = [];
+  try { zu = JSON.parse(lokal('leiste-zu', '[]')); } catch { /* Vorgabe: alles offen */ }
+  let kette = Promise.resolve(), zug = null, nachZug = false;
+  const male = () => {
+    if (aktuell?.name !== 'leiste' || zug) return;
+    const teile = leisteAuswahl(), links = teile.flatMap((t) => t.unter);
+    const frei = teile.map((t) => ({ ...t, unter: t.unter.filter((u) => !leistePlaetze.some((p) => gleicherPlatz(p, u.id))) })).filter((t) => t.unter.length);
+    const offen = (id) => (zu.includes(id) ? '' : ' open');
+    seite.innerHTML = T`${kontoReiter('leiste')}<h1>Leiste</h1>
+      <p class="leise">Buttons unten auf jeder Seite, für alle deine Geräte. Platz oben antippen, dann mit + belegen oder austauschen; Ziehen ändert die Reihenfolge. Sind alle Plätze leer, ist die Leiste ausgeblendet.</p>
+      <div class="leisteplaetze">${leistePlaetze.map((id, i) => {
+    const l = id && links.find((x) => gleicherPlatz(x.id, id));
+    const text = !id ? tx('Platz {0} frei', i + 1) : l ? l.kurz || l.name : id.startsWith('gruppe:') ? gruppenTitel(id.slice(7)) : tx('Nicht verfügbar');
+    return T`<div class="leisteplatz${id ? '' : ' frei'}${i === wahl ? ' gewaehlt' : ''}" data-platz="${i}">
+        <button type="button" class="platzknopf" data-wahl="${i}" aria-pressed="${i === wahl}" aria-label="${esc(tx('Platz {0}: {1}', i + 1, id ? text : tx('frei')))}">${id ? leisteSymbol(id) : ''}<span>${esc(text)}</span>${id && !l ? T('<small>nicht verfügbar</small>') : ''}</button>
+        ${id ? T`<button type="button" class="platzweg" data-weg="${i}" aria-label="${esc(tx('{0} entfernen', text))}"><span aria-hidden="true">×</span></button>` : ''}</div>`;
+  }).join('')}<span class="einfuegelinie" hidden></span></div>
+      <details class="leisteverfuegbar" data-klapp="alle"${offen('alle')}><summary>Verfügbar</summary><div class="karte">${frei.map((t) => T`<details data-klapp="${t.id}"${offen(t.id)}><summary>${esc(t.name)} <span class="zaehler still">${t.unter.length}</span></summary>
+        <ul>${t.unter.map((u) => T`<li class="leistezeile" data-id="${esc(u.id)}">${leisteSymbol(u.id)}<span class="leistetext">${esc(u.name)}</span><button type="button" class="btn klein leisteplus" data-dazu="${esc(u.id)}" aria-label="${esc(tx('{0} in die Leiste', u.name))}">+</button></li>`).join('')}</ul></details>`).join('')}</div></details>`;
+  };
+  const speichern = (plaetze) => {
+    setzeLeiste(plaetze);
+    leisteStand++;
+    leisteSpeichert++;
+    const leer = plaetze.indexOf('');
+    if (leer >= 0) wahl = leer;
+    maleLeiste();
+    male();
+    kette = kette.then(async () => {
+      try { await api('/api/leiste', { method: 'PUT', body: { plaetze } }); } catch (f) { melde(f.message); leisteSpeichert--; if (!leisteSpeichert) { await ladeZaehler(); male(); } return; }
+      leisteSpeichert--;
+    });
+  };
+  // + belegt den gewählten Platz; was dort war, wandert zurück in die Liste.
+  const belege = (i, id) => speichern(leistePlaetze.map((x, k) => (k === i ? id : x)));
+  // Reihenfolge der Plätze: vor Lücke k einfügen (0 = ganz links, 3 = ganz rechts); die übrigen rücken nach.
+  const verschiebe = (von, k) => {
+    const p = [...leistePlaetze], [id] = p.splice(von, 1);
+    wahl = k > von ? k - 1 : k;
+    p.splice(wahl, 0, id);
+    speichern(p);
+  };
+  male();
+  aktuell.neuLaden = async () => { await ladeZaehler(); male(); };
+  // Ziehen eines Platzes (Maus und Finger, ab 6 px): die Linie zeigt die Lücke, in die er beim Loslassen kommt.
+  const greife = (ev) => {
+    const el = ev.target.closest('.leisteplatz:not(.frei)');
+    if (zug || !el || ev.button > 0 || ev.target.closest('[data-weg]')) return;
+    zug = { el, id: ev.pointerId, von: Number(el.dataset.platz), x: ev.clientX, y: ev.clientY, k: -1, rahmen: el.parentElement.getBoundingClientRect(),
+      felder: [...el.parentElement.querySelectorAll('[data-platz]')].map((f) => f.getBoundingClientRect()) };
+  };
+  const ziehe = (ev) => {
+    if (!zug || ev.pointerId !== zug.id) return;
+    const dx = ev.clientX - zug.x, dy = ev.clientY - zug.y;
+    if (!zug.aktiv) {
+      if (Math.hypot(dx, dy) <= 6) return;
+      zug.aktiv = true;
+      zug.el.classList.add('ziehen');
+      try { zug.el.setPointerCapture(zug.id); } catch { /* schon losgelassen */ }
+    }
+    zug.el.style.transform = `translate(${dx}px, ${dy}px)`;
+    const { felder, rahmen, von } = zug, k = felder.filter((f) => ev.clientX > f.left + f.width / 2).length;
+    zug.k = k === von || k === von + 1 ? -1 : k; // Lücken direkt daneben ändern nichts
+    const linie = zug.el.parentElement.querySelector('.einfuegelinie');
+    linie.hidden = zug.k < 0;
+    if (zug.k >= 0) linie.style.left = `${(k === 0 ? felder[0].left - 6 : k === felder.length ? felder[k - 1].right + 6 : (felder[k - 1].right + felder[k].left) / 2) - rahmen.left}px`;
+  };
+  const lasse = (ev) => {
+    if (!zug || ev.pointerId !== zug.id) return;
+    const z = zug;
+    zug = null;
+    if (!z.aktiv) return;
+    nachZug = true; // der Klick nach dem Ziehen wählt keinen Platz
+    setTimeout(() => { nachZug = false; }, 100);
+    if (z.k >= 0 && ev.type === 'pointerup') verschiebe(z.von, z.k); else male();
+  };
+  // Tastatur: Pfeil links/rechts auf einem Platz verschiebt ihn.
+  const taste = (ev) => {
+    const b = ev.target.closest('.leisteplatz:not(.frei) .platzknopf'), d = { ArrowLeft: -1, ArrowRight: 1 }[ev.key];
+    if (!b || !d) return;
+    ev.preventDefault();
+    const von = Number(b.dataset.wahl), ziel = von + d;
+    if (ziel < 0 || ziel >= leistePlaetze.length) return;
+    verschiebe(von, d > 0 ? von + 2 : von - 1);
+    seite.querySelector(`[data-wahl="${ziel}"]`)?.focus();
+  };
+  const geklappt = (ev) => {
+    const id = ev.target.dataset?.klapp;
+    if (!id || !ev.target.isConnected) return;
+    zu = zu.filter((x) => x !== id);
+    if (!ev.target.open) zu.push(id);
+    try { localStorage.setItem('leiste-zu', JSON.stringify(zu)); } catch { /* nur Komfort */ }
+  };
+  seite.onclick = (ev) => {
+    if (nachZug) { nachZug = false; return; }
+    const b = ev.target.closest('button');
+    if (b?.dataset.dazu) belege(wahl, b.dataset.dazu);
+    else if (b?.dataset.weg) { wahl = Number(b.dataset.weg); speichern(leistePlaetze.map((p, i) => (i === wahl ? '' : p))); } else if (b?.dataset.wahl) { wahl = Number(b.dataset.wahl); male(); }
+  };
+  const hoerer = [['pointerdown', greife], ['pointermove', ziehe], ['pointerup', lasse], ['pointercancel', lasse], ['keydown', taste], ['toggle', geklappt, true]];
+  for (const h of hoerer) seite.addEventListener(...h);
+  aufraeumen = () => { seite.onclick = null; zug = null; for (const h of hoerer) seite.removeEventListener(...h); };
 }
 const ABMELDEN = T('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>');
 const ZAHNRAD = T('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>');
@@ -7907,7 +8097,7 @@ function zeigeVersionskarte() {
 async function ladeZaehler() {
   try {
     // menue=1: Zahlen des Seitenmenüs (Verlauf-Filter mit Tag-Filter, Neu seit zuletzt gesehen, Listen-Gruppen).
-    const grenze = besuche.grenze();
+    const grenze = besuche.grenze(), stand = leisteStand;
     const z = await api(`/api/zaehler?${['menue=1', Number.isFinite(grenze) ? T`seit=${grenze}` : '', ...gewaehlteTags().map((t) => T`tag=${encodeURIComponent(t)}`)].filter(Boolean).join('&')}`);
     if (z.menue) {
       try {
@@ -7916,6 +8106,7 @@ async function ladeZaehler() {
         localStorage.setItem('listen-gruppen', JSON.stringify(z.menue.gruppen));
       } catch { /* nur Anzeige */ }
     }
+    if (z.leiste && !leisteSpeichert && stand === leisteStand) setzeLeiste(z.leiste);
     offeneVorschlaege = z.vorschlaege || 0;
     agentFreigaben = z.agent_freigaben || 0;
     try { localStorage.setItem('agent-aktiv', z.agent ? '1' : '0'); } catch { /* nur Anzeige */ }
@@ -7979,11 +8170,8 @@ async function zeigeEmailWerbung() {
 
 const SENDUNG_KLASSE = { zugestellt: 'fertig', abholbereit: 'in_arbeit', zustellversuch: 'in_arbeit', verzoegert: 'in_arbeit', problem: 'fehler', ruecksendung: 'fehler',
   in_zustellung: 'termin', versendet: 'termin', etikett: 'neutral', bestellt: 'neutral', storniert: 'neutral' };
-// Grobe Gruppen der Sendungsliste (Rest = Bestellt: bestellt, etikett, storniert).
-const SENDUNG_ANGEKOMMEN = ['zugestellt', 'abholbereit'];
 // Stände, bei denen der erwartete Zustelltag nicht mehr zählt.
 const SENDUNG_OHNE_ERWARTET = ['zugestellt', 'abholbereit', 'storniert', 'ruecksendung'];
-const SENDUNG_UNTERWEGS = ['versendet', 'verzoegert', 'in_zustellung', 'zustellversuch', 'ruecksendung', 'problem'];
 // Überfällig: erwarteter Tag vorbei, noch nicht zugestellt/abholbereit und seitdem kein neuer Stand.
 const sendungUeberfaellig = (s) => {
   if (!s.erwartet || SENDUNG_OHNE_ERWARTET.includes(s.status)) return false;
@@ -7998,7 +8186,26 @@ const sendungPreis = (p) => (p > 0 ? `${p.toLocaleString(LOCALE, { minimumFracti
 // Artikelzeile mit Menge und Preis: „2 × Kabel à 12,99 €“ (auch Format des Bearbeiten-Felds).
 const sendungArtikelZeile = (a) => `${a.menge > 1 ? `${a.menge} × ` : ''}${a.name}${a.preis > 0 ? ` à ${sendungPreis(a.preis)}` : ''}`;
 const sendungNummer = (s) => (s.sendungsnummer ? (s.link ? T`<a href="${esc(s.link)}" target="_blank" rel="noopener">${esc(s.sendungsnummer)}</a>` : esc(s.sendungsnummer)) : '');
-const sendungBadge = (s) => T`<span class="badge ${sendungKlasse(s)}">${esc(s.status_name || s.status)}${sendungUeberfaellig(s) ? T` · ${tx('überfällig')}` : ''}</span>`;
+// Text und Tooltip des Stands – gleich für Badge (Notiz, Listenpunkt) und Chip (Verlaufskarte).
+const sendungStandText = (s) => `${s.status_name || s.status}${sendungUeberfaellig(s) ? ` · ${tx('überfällig')}` : ''}`;
+const sendungStandTitel = (s) => (sendungUeberfaellig(s) ? T` title="${esc(tx('Erwartet {0} – seitdem kein neuer Stand', sendungTag(s.erwartet)))}"` : '');
+const sendungBadge = (s, icon = '') => T`<span class="badge ${sendungKlasse(s)}${icon ? ' lpmarke' : ''}"${sendungStandTitel(s)}>${icon}${esc(sendungStandText(s))}</span>`;
+// Gruppen der Sendungen in Verlauf und Listen (erste passende gilt; Erledigt hängt der Aufrufer an).
+const SENDUNG_GRUPPEN = [
+  [tx('Überfällig / Problem'), (s) => sendungUeberfaellig(s) || ['problem', 'ruecksendung'].includes(s.status)],
+  [tx('Abholbereit'), (s) => s.status === 'abholbereit'],
+  [tx('Zugestellt'), (s) => s.status === 'zugestellt'],
+  [tx('In Zustellung'), (s) => ['in_zustellung', 'zustellversuch'].includes(s.status)],
+  [tx('Versendet'), (s) => ['versendet', 'verzoegert'].includes(s.status)],
+  [tx('Bestellt'), () => true],
+];
+// dinge nach SENDUNG_GRUPPEN, je Gruppe der neueste Stand oben → [[name, liste, alarm]].
+function sendungGruppiert(dinge, sendungVon, zeitVon) {
+  const gruppen = SENDUNG_GRUPPEN.map(([name], i) => [name, [], i === 0]);
+  for (const d of dinge) gruppen[SENDUNG_GRUPPEN.findIndex(([, passt]) => passt(sendungVon(d) || {}))][1].push(d);
+  for (const [, liste] of gruppen) liste.sort((a, b) => zeitVon(b) - zeitVon(a));
+  return gruppen;
+}
 const sendungTag = (ms) => new Date(ms).toLocaleDateString(LOCALE, { weekday: 'short', day: '2-digit', month: '2-digit' });
 // Stand in einer Zeile: Text des Stands, Zeit, erwartet.
 
@@ -8281,22 +8488,66 @@ function starteLive() {
 }
 
 // Verbindung: navigator.onLine allein reicht nicht (WLAN ohne Netz), deshalb zählt auch der letzte Abruf.
-let netzDa = true, wiederholTimer = null;
+// Offline und Seite sichtbar: alle PRUEF_TAKT ms neu versuchen; der Hinweis zeigt Countdown und Vorgemerktes.
+let netzDa = true, tickTimer = null, naechsterVersuch = 0, prueftGerade = false, imAusgang = 0;
+const istOffline = () => !navigator.onLine || !netzDa;
 function setzeNetz(da) {
   if (netzDa === da) return;
   netzDa = da;
   zeigeVerbindung();
 }
 function zeigeVerbindung() {
-  const offline = !navigator.onLine || !netzDa;
-  document.getElementById('offline').hidden = !offline;
-  clearInterval(wiederholTimer);
-  // Ohne Verbindung regelmäßig prüfen: Vorgemerktes senden und die Ansicht auffrischen.
-  if (offline) wiederholTimer = setInterval(async () => { await sendeAusgang(); aktuell?.neuLaden?.(); if (netzDa) starteLive(); }, 20000);
+  clearInterval(tickTimer);
+  tickTimer = null;
+  if (istOffline() && !document.hidden) {
+    naechsterVersuch = Date.now() + PRUEF_TAKT;
+    tickTimer = setInterval(() => { if (!prueftGerade && Date.now() >= naechsterVersuch) versucheJetzt(); else maleVerbindung(); }, 1000);
+  }
+  zaehleVorgemerkt();
+  maleVerbindung();
 }
+// Ein Prüfversuch: Sitzung abfragen; klappt das, Vorgemerktes senden, Ansicht auffrischen, Live-Verbindung starten.
+async function versucheJetzt() {
+  if (prueftGerade) return;
+  prueftGerade = true;
+  maleVerbindung();
+  try {
+    await api('/api/sitzung', { einmal: true });
+    await sendeAusgang();
+    await aktuell?.neuLaden?.();
+    starteLive();
+  } catch { /* weiter offline, nächster Versuch nach PRUEF_TAKT */ }
+  prueftGerade = false;
+  naechsterVersuch = Date.now() + PRUEF_TAKT;
+  zaehleVorgemerkt();
+  maleVerbindung();
+}
+async function zaehleVorgemerkt() {
+  const n = (await alle('ausgang').catch(() => [])).filter((p) => p.zustand === 'wartet').length;
+  if (n !== imAusgang) { imAusgang = n; maleVerbindung(); }
+}
+function maleVerbindung() {
+  const el = document.getElementById('offline');
+  if (!el) return;
+  const offline = istOffline(), versuch = Math.max(0, ...schwach.values());
+  el.hidden = !offline && !versuch;
+  if (el.hidden) return;
+  const teile = [];
+  if (offline) {
+    teile.push(tx('Offline – gezeigt wird der zuletzt geladene Stand.'));
+    teile.push(prueftGerade ? tx('Verbinde …') : document.hidden ? '' : tx('Neuer Versuch in {0} s', Math.max(1, Math.ceil((naechsterVersuch - Date.now()) / 1000))));
+  } else teile.push(tx('Verbindung schwach – Versuch {0} von {1} …', versuch, GET_VERSUCHE));
+  if (imAusgang) teile.push(imAusgang === 1 ? tx('1 Aktion vorgemerkt') : tx('{0} Aktionen vorgemerkt', imAusgang));
+  document.getElementById('offlinetext').textContent = teile.filter(Boolean).join(' · ');
+  const knopf = document.getElementById('offlineknopf');
+  knopf.hidden = !offline;
+  knopf.disabled = prueftGerade;
+}
+document.getElementById('offlineknopf')?.addEventListener('click', () => versucheJetzt());
 window.addEventListener('online', () => { zeigeVerbindung(); sendeAusgang(); aktuell?.neuLaden?.(); starteLive(); });
 window.addEventListener('offline', zeigeVerbindung);
 document.addEventListener('visibilitychange', () => {
+  zeigeVerbindung(); // Countdown nur bei sichtbarer Seite
   if (document.hidden) { besuche.aktiv(); return; }
   if (neueHuelle && !document.querySelector('dialog[open], #seite textarea, #seite input:not([type=search]), #seite select')) { location.reload(); return; }
   besuche.pruefe();

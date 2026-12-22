@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"pebble-webhook/internal/openai"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -302,9 +303,10 @@ func (a *App) transcribe(ctx context.Context, j *store.Job) error {
 			return emptyError{a.T("Die Transkription ist leer – keine Sprache erkannt")}
 		}
 	}
-	// Gesprochene Notiz mit weniger als zwei Wörtern: Fehlaufnahme, ohne KI-Abfrage verwerfen (Wortlaut bleibt sichtbar).
-	if j.Mode == "diktat" && j.TranscriptSource != "text" && countWords(j.Transcript) < 2 {
-		return emptyError{a.T("Weniger als zwei Wörter erkannt – Fehlaufnahme, ohne KI verworfen")}
+	// Gesprochene Notiz oder Planungsrunde mit weniger als drei Wörtern (Text in Sternchen zählt nicht):
+	// Fehlaufnahme, ohne KI-Abfrage verwerfen (Wortlaut bleibt sichtbar). Getippter Text ist ausgenommen.
+	if j.TranscriptSource != "text" && spokenWords(j.Transcript) < 3 {
+		return emptyError{a.T("Weniger als drei Wörter erkannt – Fehlaufnahme, ohne KI verworfen")}
 	}
 	j.State = store.StateTranscribed
 	if j.Mode == "planung" && j.PlanningID != "" {
@@ -322,6 +324,12 @@ func (e emptyError) Error() string { return e.msg }
 func countWords(s string) int {
 	return len(strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }))
 }
+
+// noiseMarks: Text in Sternchen, z. B. „*Musik*“ – Geräuschmarken der Spracherkennung, kein Gesprochenes.
+var noiseMarks = regexp.MustCompile(`\*[^*]*\*`)
+
+// spokenWords zählt Wörter ohne Text in Sternchen.
+func spokenWords(s string) int { return countWords(noiseMarks.ReplaceAllString(s, " ")) }
 
 // Die Id des Notizbuchs für Notizen leitet sich weiter vom früheren Namen „Diktate“ ab: eine neue Id wäre ein zweites Notizbuch.
 func (a *App) folderIDs() (root, dictations, plannings string) {

@@ -28,7 +28,7 @@ func (a *App) menuCounts(r *http.Request) (map[string]any, error) {
 		return nil, err
 	}
 	counts["termin"] = len(upcoming)
-	for name, k := range map[string]string{"alles": "", "diktat": "diktat", "planung": "planung", "sendung": "sendung"} {
+	for name, k := range map[string]string{"alles": "", "diktat": "diktat", "planung": "planung", "sendung": "sendung", "aktion": "aktion"} {
 		n, err := a.DB.HistoryOpenCount(k, tags, 0)
 		if err != nil {
 			return nil, err
@@ -37,7 +37,7 @@ func (a *App) menuCounts(r *http.Request) (map[string]any, error) {
 	}
 	newCounts := map[string]int{}
 	if seit > 0 {
-		for name, k := range map[string]string{"alles": "", "diktat": "diktat", "termin": "termin", "planung": "planung"} {
+		for name, k := range map[string]string{"alles": "", "diktat": "diktat", "termin": "termin", "planung": "planung", "sendung": "sendung", "aktion": "aktion"} {
 			n, err := a.DB.HistoryUnreadCount(k, tags, seit)
 			if err != nil {
 				return nil, err

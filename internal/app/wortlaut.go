@@ -201,6 +201,10 @@ func (a *App) handleCounters(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"vorschlaege": n, "update": a.AvailableUpdate(), "papierkorb": len(tj) + len(tp),
 		"version": strings.Fields(a.Version + " ")[0], "kanal": a.installedChannel(), "joplin": a.Cfg.JoplinEnabled, "audio_unbekannt": len(a.orphans()),
 		"version_bestaetigt": a.confirmedVersion(), "ring": a.ringSummary(), "spenden": a.donateURL(), "alte_adressen": a.legacyHitsFor(), "pebble_test": a.pendingPebbleTest()}
+	if out["leiste"], err = a.leiste(); err != nil {
+		writeErr(w, 500, "speicher", "Datenbankfehler")
+		return
+	}
 	out["agent"] = a.agentReady()
 	out["funktionen"] = featureView(a.Cfg)
 	if !a.Cfg.ActionsOff {

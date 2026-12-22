@@ -193,7 +193,7 @@ type Job struct {
 	// ChangedAt: letzte Änderung durch System, KI oder MCP (MarkChanged); 0 = keine. Macht den Eintrag wieder
 	// ungelesen und zählt für „neu“ wie der Eingang. SaveJob schreibt es nie.
 	ChangedAt int64
-	Nr               int64 // fortlaufende Nummer der Notiz (#N); 0 bei Planungsrunden, dort trägt die Planung die Nummer
+	Nr        int64 // fortlaufende Nummer der Notiz (#N); 0 bei Planungsrunden, dort trägt die Planung die Nummer
 	// Termin (nur Notizen der Art termin; 0 = kein Termin): Beginn, ganztägig, Zeitpunkt der Erinnerung,
 	// Zeitpunkt der gesendeten Erinnerung und der Bestätigung durch den Nutzer.
 	TerminAt     int64
@@ -2125,17 +2125,19 @@ type List struct {
 }
 
 type ListItem struct {
-	ID         string
-	ListID     string
-	JobID      string // Notiz, aus der der Punkt stammt
-	PlanningID string // oder Planung, die als Punkt einsortiert wurde
-	ShipmentID string // oder Sendung: ein Punkt je Artikel (Gruppe Bestellungen)
-	Text       string
-	DoneAt     int64 // 0 = offen
-	CreatedAt  int64
-	Nr         int64  // Nummer der Notiz bzw. Planung, zu der der Punkt gehört (nur gelesen)
-	ShipStatus string // Status der Sendung des Punkts (nur gelesen; "" = keine Sendung)
-	ShipAddr   string // Lieferadresse der Sendung des Punkts (nur gelesen)
+	ID           string
+	ListID       string
+	JobID        string // Notiz, aus der der Punkt stammt
+	PlanningID   string // oder Planung, die als Punkt einsortiert wurde
+	ShipmentID   string // oder Sendung: ein Punkt je Artikel (Gruppe Bestellungen)
+	Text         string
+	DoneAt       int64 // 0 = offen
+	CreatedAt    int64
+	Nr           int64  // Nummer der Notiz bzw. Planung, zu der der Punkt gehört (nur gelesen)
+	ShipStatus   string // Status der Sendung des Punkts (nur gelesen; "" = keine Sendung)
+	ShipAddr     string // Lieferadresse der Sendung des Punkts (nur gelesen)
+	ShipExpected int64  // erwarteter Zustelltag der Sendung (nur gelesen; 0 = unbekannt)
+	ShipStatusAt int64  // Zeit des letzten Stands der Sendung (nur gelesen)
 }
 
 const listCols = `l.id, l.name, COALESCE(l.project, ''), l.description, l.described_at, l.nr, l.joplin_id, l.joplin_dirty, l.joplin_pushed_at, l.created_at, l.updated_at,
@@ -2219,7 +2221,7 @@ func (s *Store) queryItems(where string, args ...any) ([]*ListItem, error) {
 	// Punkte im Papierkorb bleiben außen vor, auch die einer Notiz oder Planung im Papierkorb (itemVisible).
 	where = "WHERE i.deleted_at = 0 AND " + itemVisible + " AND " + strings.TrimPrefix(where, "WHERE ")
 	rows, err := s.DB.Query(`SELECT i.id, i.list_id, COALESCE(i.job_id, ''), i.text, i.done_at, i.created_at, COALESCE(i.planning_id, ''), COALESCE(i.shipment_id, ''),
-		COALESCE(j.nr, p.nr, 0), COALESCE(sh.status, ''), COALESCE(sh.address, '') FROM list_items i
+		COALESCE(j.nr, p.nr, 0), COALESCE(sh.status, ''), COALESCE(sh.address, ''), COALESCE(sh.expected_at, 0), COALESCE(sh.status_at, 0) FROM list_items i
 		LEFT JOIN jobs j ON j.id = i.job_id
 		LEFT JOIN plannings p ON p.id = i.planning_id
 		LEFT JOIN shipments sh ON sh.id = i.shipment_id `+where, args...)
@@ -2230,7 +2232,7 @@ func (s *Store) queryItems(where string, args ...any) ([]*ListItem, error) {
 	var out []*ListItem
 	for rows.Next() {
 		var it ListItem
-		if err := rows.Scan(&it.ID, &it.ListID, &it.JobID, &it.Text, &it.DoneAt, &it.CreatedAt, &it.PlanningID, &it.ShipmentID, &it.Nr, &it.ShipStatus, &it.ShipAddr); err != nil {
+		if err := rows.Scan(&it.ID, &it.ListID, &it.JobID, &it.Text, &it.DoneAt, &it.CreatedAt, &it.PlanningID, &it.ShipmentID, &it.Nr, &it.ShipStatus, &it.ShipAddr, &it.ShipExpected, &it.ShipStatusAt); err != nil {
 			return nil, err
 		}
 		out = append(out, &it)
