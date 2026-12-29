@@ -350,22 +350,8 @@ func (a *App) agentReady() bool {
 const agentActionRule = `
 - art "aktion" geht vor allen anderen Arten: Die Notiz ist ein Auftrag an den Server-Agenten des Nutzers – auf seinen Servern, Containern, VMs oder Diensten soll jetzt etwas getan oder geprüft werden (neu starten, Updates einspielen, Status, Speicherplatz oder Logs prüfen, Dienst einrichten oder reparieren). Nicht bei Gedanken, Ideen oder Aufgaben für später („ich muss mal …“, „irgendwann …“) – das bleibt notiz oder listenpunkt. Bei aktion: liste, gruppe und punkte leer, kein termin; notiz = der Auftrag klar und vollständig formuliert (Ziel, betroffene Server/Container).`
 
-// dictationSchemaWithAction: Schema der Auswertung mit Art „aktion“.
-func dictationSchemaWithAction() map[string]any {
-	props := map[string]any{}
-	for k, v := range dictationSchema["properties"].(map[string]any) {
-		props[k] = v
-	}
-	props["art"] = map[string]any{"type": "string", "enum": []string{"notiz", "listenpunkt", "termin", "aktion"}}
-	out := map[string]any{}
-	for k, v := range dictationSchema {
-		out[k] = v
-	}
-	out["properties"] = props
-	return out
-}
-
-// directAction: Notiz, die das Entscheidungsmodell sicher als Befehl erkannt hat – ohne KI-Auswertung als Aktion
+// directAction: Notiz, die das Entscheidungsmodell sicher als Befehl erkannt hat oder deren Geste nur „Aktion“
+// auslöst (decision nil) – ohne KI-Auswertung als Aktion
 // an den Agenten (Titel aus den ersten Wörtern, Wortlaut = Auftrag).
 func (a *App) directAction(j *store.Job, decision *noteDecision, date string) error {
 	words := strings.Fields(j.Transcript)
@@ -383,7 +369,7 @@ func (a *App) directAction(j *store.Job, decision *noteDecision, date string) er
 	}
 	data, _ := json.Marshal(d)
 	j.Result = string(data)
-	logf("Auftrag %s: Entscheidungsmodell erkennt Befehl – direkt an den Agenten", j.ID)
+	logf("Auftrag %s: Befehl – direkt an den Agenten", j.ID)
 	return nil
 }
 

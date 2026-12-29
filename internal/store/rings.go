@@ -327,6 +327,12 @@ func (s *Store) SetRecordingSeconds(jobID string, seconds float64, source string
 	return err
 }
 
+// SetRecordingMode zieht die Art einer Aufnahme nach (Notiz, die sich als Planung erwies).
+func (s *Store) SetRecordingMode(jobID, mode string) error {
+	_, err := s.DB.Exec(`UPDATE ring_recordings SET mode = ? WHERE job_id = ?`, mode, jobID)
+	return err
+}
+
 // syncFlags übernimmt „leer“ und „gelöscht“ aus jobs; Zeilen ohne Eintrag behalten ihren letzten Stand.
 const syncFlags = `UPDATE ring_recordings SET
 	empty = (SELECT j.empty FROM jobs j WHERE j.id = ring_recordings.job_id),

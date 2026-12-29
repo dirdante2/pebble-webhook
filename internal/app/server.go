@@ -176,6 +176,8 @@ func (s *System) Handler() http.Handler {
 	// Kalender-Abo (iCal): ohne Sitzung, geschützt durch den geheimen Link.
 	mux.HandleFunc("GET "+pathCalendar+"/{datei}", s.handleCalendarFeed)
 	mux.HandleFunc("PUT /api/darstellung", u((*App).handleDarstellungSave))
+	mux.HandleFunc("GET /api/gesten", u((*App).handleGestures))
+	mux.HandleFunc("PUT /api/gesten", u((*App).handleGesturesSave))
 	mux.HandleFunc("PUT /api/leiste", u((*App).handleLeisteSave))
 	mux.HandleFunc("DELETE /api/tags/{name}", u((*App).handleDeleteTag))
 	mux.HandleFunc("POST /api/eintraege/{id}/tags", uf(func(a *App) http.HandlerFunc { return a.handleSetTags("job") }))

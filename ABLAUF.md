@@ -151,12 +151,13 @@ Nur mit Eintrag im Bereich Entscheidung (OpenRouter-Decisions-API); Antwort gilt
 3. Jede Mail wird gelesen (kein Absenderfilter). Message-ID schon in `mails` → überspringen. Persönlich = Betreff Fwd:/Fw:/WG:/Wtr: oder Absender in `MAIL_SENDERS` → nie als Werbung verworfen (Sicherheitsprüfung bleibt).
 4. Text holen (text/plain, sonst HTML ohne Auszeichnung) → Notiz mit Quelle `mail` + Zeile in `mails`.
 5. Vorstufe 1 „E-Mail lesen“ (günstiges Modell, sonst Kurztitel): Fakten als Text + verdächtige Stellen. Vorstufe 2 Entscheidungsmodell: gefährlich? Bestellung oder Notiz? Gefährlich (sicher) → angehalten bis „Freigeben“ (Stellen entfernbar, Auswertung dann mit Warnung). Ohne/unsicher → weiter mit Vermerk.
-5a. Auswertung: sicher Notiz → Notiz-Auswertung; sonst Mail-KI liest Pakete (Händler, Bestellnr., Paketdienst, Sendungsnr., Artikel, Status). Keine → gewöhnliche Notiz.
-6. Zuordnung je Paket: gleiche Sendungsnr. → dieselbe Sendung; sonst gleiche Bestellnr. (eine offene → die; Teillieferung/mehrere → KI-Zuordnung, im Zweifel „unklar“ ohne Statuswechsel); sonst neu.
+5a. Auswertung: sicher Notiz → Notiz-Auswertung; sonst Mail-KI liest Pakete (Händler, Bestellnr., Paketdienst, Sendungsnr., Artikel, Status); auch Meldungen ohne Versandstand (Zahlungsstatus, Bearbeitung) → „bestellt“. Keine → gewöhnliche Notiz.
+6. Zuordnung je Paket: gleiche Sendungsnr. → dieselbe Sendung; sonst gleiche Bestellnr. (eine offene → die; Teillieferung/mehrere → KI-Zuordnung, im Zweifel „unklar“ ohne Statuswechsel; alle erledigt → ebenso unter diesen); sonst neu.
 7. Stand nur übernehmen, wenn nicht älter als der bisherige (auch gegen Stand von Hand). Jede Sendung gehört zu einer Notiz (`shipments.job_id`): die Mail, die sie anlegt (über MCP ohne Mail: neue Notiz). Mails, die nur einen Stand melden, hängen an dieser Notiz (`jobs.parent_id`) und stehen nicht eigens im Verlauf. Erledigt und Papierkorb trägt die Notiz; erledigt setzt nur der Nutzer.
 7a. Listen: je Artikel ein Punkt „Stand: Artikel“ in Gruppe „Bestellungen“, Liste je Shop (`list_items.job_id` + `shipment_id`); Abhaken wie bei jeder Notiz. Anzeige: Verlauf (Alles und Reiter „Sendungen“), Detail = Notiz-Detail.
 8. Push (Kanal Sendungen) bei frischem Stand: zugestellt, abholbereit, Problem, späterer Liefertag.
 9. MCP `sendungen_melden` (Agent liest ein beliebiges Postfach): Zuordnung id > Sendungsnr. > Bestellnr.; unklar → Kandidaten zurück, kein KI-Aufruf. Mit `details`: Text an Wortlaut der Sendungs-Notiz → KI im Hintergrund → Eckdaten (gleichnamige ersetzt) + Links (nur wörtlich im Text; Art verfolgung/bestellung/sonstiges).
+9a. KI-Anweisung an einer Sendungs-Notiz → eigener Weg (`instructShipments`, nie Notiz-Auswertung): KI liest Status, Zeit, Daten → Sendung (Stand „von Hand“, überschreibt) → Listenpunkte, Titel, Eckdaten ziehen nach. Wortlaut-Korrektur an gemeldeten Sendungen ändert die Sendung nicht.
 10. Benutzer › E-Mail: Verbindung (IMAP, SMTP für späteren Versand) im Fenster, Prüfen ohne Speichern (`POST /api/mail/pruefen`).
 
 ## Bearbeiten und Löschen
@@ -201,7 +202,7 @@ Nur mit Eintrag im Bereich Entscheidung (OpenRouter-Decisions-API); Antwort gilt
 ## Webhook-Eingang
 
 1. Benutzer › Webhooks: anlegen (Name, Art `pebble` | `sendungen` | `notiz`). Token-Hash in `user_tokens` (Art `hook`, Id = Kennung des Webhooks), Name/Token/Secret im kv `webhooks` der Nutzer-DB. Der Zugang der Pebble-App ist der erste Eintrag (einmalig aus `pebble_zugang` übernommen).
-2. Absender → `POST /api/v1/webhooks`: Rate-Limit → Token-Header → Nutzer-DB offen (sonst `503`) → Größe → Kopfdaten `X-Webhook-Version/-Event-Id/-Event/-Timestamp/-Test/-Signature` (Pebble-App: `X-Index-*`) → Signatur (HMAC-SHA256 über `v1\n<Zeit>\n<Kennung>\n<Ereignis>\n<0|1>\n<Körper>`) und Zeitfenster (5 min).
+2. Absender → `POST /api/v1/webhooks`: Token-Header → Rate-Limit (`HOOK_RATE_PER_MIN` je Adresse; mit gültigem Token je Webhook das Zehnfache) → Nutzer-DB offen (sonst `503`) → Größe → Kopfdaten `X-Webhook-Version/-Event-Id/-Event/-Timestamp/-Test/-Signature` (Pebble-App: `X-Index-*`) → Signatur (HMAC-SHA256 über `v1\n<Zeit>\n<Kennung>\n<Ereignis>\n<0|1>\n<Körper>`) und Zeitfenster (5 min).
 3. Stand je Webhook im kv `webhook_stand:<id>`: letzter Empfang, bei Ablehnung der Grund; eine angenommene Zustellung räumt den Fehler ab.
 4. Test-Zustellung: nur Stand (Pebble-App zusätzlich „Letzter Test“).
 5. Art `pebble`: Aufnahme wie unter „Aufnahme vom Pebble“.
@@ -210,12 +211,22 @@ Nur mit Eintrag im Bereich Entscheidung (OpenRouter-Decisions-API); Antwort gilt
 8. Zuordnung: Kennung des Absenders `shipment_id` (kv `webhook_refs:<id>`) → gleiche Sendungsnummer → die eine noch freie offene Sendung der Bestellung (auch aus Mail oder MCP) → keine da: neues Paket. Stand nur, wenn nicht älter. Unbekannter Status → `422`.
 8a. Mehrere kämen in Frage: `200` „wird zugeordnet“, das Ereignis wird ein Eintrag (Quelle `webhook`), der Worker lässt die KI zuordnen (`sendung_zuordnen`, wie bei Mails). Zugeordnet → Eintrag hängt an der Notiz der Sendung; unklar → kein Statuswechsel, Hinweis an den Sendungen. Folge-Ereignisse desselben Pakets warten in derselben Reihe.
 8b. Keine doppelten Sendungen über Mail, MCP und Webhook: Führt ein Webhook-Absender Pakete einer Bestellung, legen Mail und MCP dort kein weiteres an – Mail: KI-Zuordnung, MCP: Rückfrage mit Kandidaten.
+8c. Mail des Paketdienstes ohne Bestellnummer → eigener Eintrag. Nennt eine spätere Meldung (Webhook, Mail, MCP) Bestell- und Sendungsnummer → er geht im einen Eintrag der Bestellung ohne Sendungsnummer auf (auch erledigt – ein neuer Stand öffnet ihn wieder; Artikel und Adresse bleiben, Mail hängt daran). Mehrere Einträge in Frage: kein Aufgehen.
+8d. Ändern sich die Artikel einer Sendung (z. B. Bestellung in mehreren Paketen), zieht der automatische Notiztitel nach; ein Titel von Hand oder von der KI bleibt.
 9. `shipment.photo_available`: Foto (base64 in `data.photo.data`) verschlüsselt an die Sendungs-Notiz, höchstens 2.
 
 ## Adressen von außen
 
 1. Alle Eingänge liegen versioniert unter `/api/v1/…`: Webhooks `/api/v1/webhooks` (bis 4.10 `/api/v1/pebble/hook`: läuft weiter und zeigt „Adresse geändert“), Kalender-Abo `/api/v1/calendar/<token>.ics`, MCP `/api/v1/mcp` mit OAuth unter `/api/v1/oauth/…`, Rücksprung von OpenRouter `/api/v1/ai/connect/openrouter`. Die Einrichtung nennt nur diese.
 2. Neue Version (`/api/v2/…`): die vorige bleibt gültig, jeder Aufruf wird gezählt, und die Web-App zeigt „Adresse geändert“ mit der neuen Adresse (30 Tage nach dem letzten Aufruf; „Erledigt“ blendet aus). Die Adressen vor v1 gibt es nicht mehr.
+
+## Ring-Gesten (Belegung)
+
+1. Benutzer → Pebble-App → Ring-Gesten: Karten ziehen → `PUT /api/gesten` (`halten`, `klick_halten`; je mindestens eine Aktion, Rest inaktiv). Ohne eigene Belegung gilt die Wahl aus der Einrichtung.
+2. Aufnahme kommt an → Belegung der Geste wird an ihr gespeichert; spätere Änderungen gelten nur für neue Aufnahmen.
+3. Nur Planung → Planung. Nur Aktion → direkt an den Agenten (keiner gekoppelt → Notiz mit Hinweis). Nur Notiz bzw. Termin → feste Vorgabe der Auswertung.
+4. Mehrere → Entscheidungsmodell, sonst die KI-Auswertung wählt unter genau diesen; die Reihenfolge zählt mit (je Platz weiter unten × 0,8, gibt bei knappen Fällen den Ausschlag). Planung → die Notiz wird zur Planungsrunde, eine neue Planung übernimmt ihre Nummer.
+5. Eine KI-Anweisung an der Notiz hebt die Vorgabe auf.
 
 ## Aktion (Befehl an den Agenten)
 

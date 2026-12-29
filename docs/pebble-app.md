@@ -12,8 +12,14 @@ The web app shows every value under *Status → Pebble app*, with show and copy 
 6. **Signed requests**: on, secret = signing secret.
 7. **Test**: *Send test event*. A test entry appears in the history.
 8. Record once per gesture:
-   - *hold* creates a note
-   - *click + hold* creates a planning (configurable)
+   - *hold* creates a note, appointment or action (the AI picks)
+   - *click + hold* creates a planning
+
+## Ring gestures
+
+- *Account → Pebble app → Assign ring gestures*: drag note, appointment, planning and action into the column of a gesture, or to *Inactive*.
+- One action in a column: always that action. Several: the AI picks the best match; the order counts, upper ones win close calls.
+- Each gesture needs at least one action. Changes apply to new recordings.
 
 ## Ring header
 

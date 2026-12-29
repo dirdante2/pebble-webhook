@@ -42,8 +42,8 @@ type mailPackage struct {
 }
 
 var shipItemSchema = map[string]any{"type": "array", "items": map[string]any{
-	"type": "object", "additionalProperties": false, "required": []string{"name", "menge", "preis"},
-	"properties": map[string]any{"name": map[string]any{"type": "string"}, "menge": map[string]any{"type": "integer"}, "preis": map[string]any{"type": "number"}}}}
+	"type": "object", "additionalProperties": false, "required": []string{"name", "menge", "preis", "waehrung"},
+	"properties": map[string]any{"name": map[string]any{"type": "string"}, "menge": map[string]any{"type": "integer"}, "preis": map[string]any{"type": "number"}, "waehrung": map[string]any{"type": "string"}}}}
 
 var mailSchema = map[string]any{
 	"type": "object", "additionalProperties": false, "required": []string{"titel", "pakete", "tags", "neue_tags"},
@@ -72,19 +72,19 @@ var mailSchema = map[string]any{
 
 const mailInstructions = `Du liest eine E-Mail und erkennst, ob sie den Stand einer Bestellung oder eines Pakets meldet. Antworte auf Deutsch, ausschließlich im vorgegebenen JSON-Format.
 
-pakete: je Paket, dessen Stand die Mail meldet, ein Eintrag – nur bei Bestellbestätigung, Versandbestätigung, Paketankündigung, Zustellbenachrichtigung, Abholbereitschaft oder Zustellproblem für bestellte oder verschickte Ware. Bei allem anderen (Rechnung ohne Versand, Newsletter, Werbung, Konto, Termin, private Mail, Rücksendeetikett ohne Paketstand) leer.
-- haendler: Shop oder Absender der Ware (z. B. „Amazon“, „Otto“); bei reinen Paketdienst-Mails der Versender, wenn genannt, sonst leer.
+pakete: je Paket, dessen Stand die Mail meldet, ein Eintrag – bei Bestellbestätigung, Versandbestätigung, Paketankündigung, Zustellbenachrichtigung, Abholbereitschaft oder Zustellproblem für bestellte oder verschickte Ware, und bei jeder anderen Meldung zu einer konkreten Warenbestellung mit Bestellnummer (Zahlungsstatus geändert, Zahlung eingegangen, Bestellung in Bearbeitung oder geändert). Bei allem anderen (Rechnung ohne Warenbestellung, Newsletter, Werbung, Konto, Termin, private Mail, Rücksendeetikett ohne Paketstand) leer.
+- haendler: Shop oder Absender der Ware (z. B. „Amazon“, „Otto“); bei Marktplätzen immer der Marktplatz (Amazon, Alibaba, eBay …), nie der einzelne Verkäufer oder Hersteller; bei reinen Paketdienst-Mails der Versender, wenn genannt, sonst leer.
 - bestellnummer: Bestellnummer des Händlers genau wie in der Mail, sonst leer. Nie die Sendungsnummer.
 - paketdienst: DHL, Deutsche Post, Hermes, DPD, GLS, UPS, FedEx, Amazon (Amazon Logistics) oder der genannte Dienst; leer, wenn unbekannt.
 - sendungsnummer: Sendungs- bzw. Trackingnummer des Pakets genau wie in der Mail ohne Leerzeichen, sonst leer. Steht sie nur in einem Link, aus dem Link lesen.
-- artikel: die Artikel dieses Pakets mit Menge (Vorgabe 1), name höchstens 8 Wörter; leer, wenn die Mail keine nennt. preis: Einzelpreis in Euro als Zahl (bei Menge 2 und 20,00 € gesamt: 10), 0 wenn nicht genannt.
-- status: "bestellt" (Bestellung eingegangen, noch nicht verschickt), "etikett" (Versandetikett erstellt bzw. Versand angekündigt, Übergabe an den Paketdienst noch nicht bestätigt), "versendet" (vom Paketdienst übernommen, unterwegs), "verzoegert" (unterwegs, aber später als angekündigt), "in_zustellung" (heute in Zustellung), "zustellversuch" (Zustellung gescheitert, neuer Versuch oder Benachrichtigungskarte), "abholbereit" (liegt in Filiale, Paketshop oder Packstation), "zugestellt" (beim Empfänger, Nachbarn oder Ablageort abgegeben), "ruecksendung" (geht zurück an den Absender oder Rücksendung unterwegs), "storniert" (Bestellung storniert), "problem" (beschädigt, verloren oder sonstiges Problem).
-- status_text: der Stand in einem kurzen Satz mit den Einzelheiten (wo abgegeben, welche Filiale bis wann, was schiefging). Enthält die Mail eine Nachricht des Zustellers oder Händlers (z. B. „Paket liegt hinter der Gartentür“), sie wörtlich anhängen: „Nachricht des Zustellers: …“.
+- artikel: die Artikel dieses Pakets mit Menge (Vorgabe 1), name höchstens 8 Wörter; leer, wenn die Mail keine nennt. preis: Einzelpreis als Zahl, egal in welcher Währung (bei Menge 2 und 20,00 € gesamt: 10), nie umrechnen; 0 nur, wenn keiner genannt ist. waehrung: Währung des Preises als ISO-Kürzel (EUR, USD, GBP …), leer ohne Preis.
+- status: "bestellt" (Bestellung eingegangen, noch nicht verschickt; auch bei Meldungen zu Zahlung oder Bearbeitung ohne Versandstand), "etikett" (Versandetikett erstellt bzw. Versand angekündigt, Übergabe an den Paketdienst noch nicht bestätigt), "versendet" (vom Paketdienst übernommen, unterwegs), "verzoegert" (unterwegs, aber später als angekündigt), "in_zustellung" (heute in Zustellung), "zustellversuch" (Zustellung gescheitert, neuer Versuch oder Benachrichtigungskarte), "abholbereit" (liegt in Filiale, Paketshop oder Packstation), "zugestellt" (beim Empfänger, Nachbarn oder Ablageort abgegeben), "ruecksendung" (geht zurück an den Absender oder Rücksendung unterwegs), "storniert" (Bestellung storniert), "problem" (beschädigt, verloren oder sonstiges Problem).
+- status_text: der Stand in einem kurzen Satz mit den Einzelheiten (wo abgegeben, welche Filiale bis wann, was schiefging, was sich an der Zahlung änderte). Enthält die Mail eine Nachricht des Zustellers oder Händlers (z. B. „Paket liegt hinter der Gartentür“), sie wörtlich anhängen: „Nachricht des Zustellers: …“.
 - status_zeit: Zeitpunkt des Stands als "JJJJ-MM-TTTHH:MM", wenn die Mail ihn nennt, sonst leer.
-- erwartet: voraussichtlicher Zustelltag als "JJJJ-MM-TT" (bei Zeitraum der letzte Tag), sonst leer.
+- erwartet: voraussichtlicher Zustelltag als "JJJJ-MM-TT" (bei Zeitraum der letzte Tag), sonst leer; leer auch, wenn Tag und Monat nicht eindeutig sind (z. B. „2/5“).
 - lieferadresse: die Lieferanschrift aus der Mail als Postadresse in einer Zeile „Straße Hausnummer, PLZ Ort“ (bei Packstation „Packstation Nummer, PLZ Ort“), ohne Empfängername; leer, wenn die Mail keine vollständige Anschrift nennt. Nie ein Ablageort, eine Abholfiliale oder ein Ortsname allein.
 - ablageort: wo das Paket abgelegt oder abgegeben wurde, kurz (z. B. „im Schuppen“, „beim Nachbarn Nr. 5“, „hinter der Gartentür“), sonst leer.
-titel: Kurztitel höchstens 6 Wörter, bei Paketen „Händler: Artikel“ oder „Paketdienst: Paket“, ohne Datum.
+titel: Kurztitel höchstens 6 Wörter, bei Paketen „Händler: Artikel“ oder „Paketdienst: Paket“ (nie der Anlass der Mail wie „Zahlungsstatus geändert“), ohne Datum.
 ` + tagRules + ` Bei Paketen zählt, wofür die Ware ist (Projekt, Raum, Anlass), nicht Händler oder Paketdienst.
 
 Regeln:
@@ -159,6 +159,12 @@ func (a *App) analyseMail(ctx context.Context, j *store.Job) (handled bool, err 
 			}
 		}
 	}
+	if len(ids) > 0 {
+		// Erneute Auswertung: die Mail lief vorher als gewöhnliche Notiz.
+		if err := a.dropNoteItems(j.ID); err != nil {
+			return false, err
+		}
+	}
 	d.Sendungen = ids
 	d.Notiz = clipText(strings.Join(notes, " "), 600)
 	title := strings.Trim(store.Preview(out.Titel, 80), "\"„“. ")
@@ -183,6 +189,24 @@ func (a *App) analyseMail(ctx context.Context, j *store.Job) (handled bool, err 
 	}
 	a.tagShipmentNotes(ids, out.Tags, out.NeueTags)
 	return true, nil
+}
+
+// dropNoteItems entfernt die Listenpunkte einer Notiz, die zu keiner Sendung gehören (aus einer früheren
+// Notiz-Auswertung); die Punkte einer Sendung sind ihre Artikel.
+func (a *App) dropNoteItems(jobID string) error {
+	items, err := a.DB.ItemsByJob(jobID)
+	if err != nil {
+		return err
+	}
+	for _, it := range items {
+		if it.ShipmentID == "" {
+			if err := a.DB.DeleteListItem(it.ID); err != nil {
+				return err
+			}
+			a.listChanged(it.ListID)
+		}
+	}
+	return nil
 }
 
 // tagShipmentNotes: Tags der Mail-Auswertung an die Notizen der betroffenen Sendungen (Folgemails tragen keine
@@ -265,10 +289,20 @@ func (a *App) applyPackage(ctx context.Context, j *store.Job, p mailPackage, mai
 		if err != nil {
 			return nil, "", err
 		}
+		target, err := a.orderPlaceholder(sh, p.OrderNo, nil)
+		if err != nil {
+			return nil, "", err
+		}
+		if target != nil && (len(p.Items) == 0 || sameItems(target.Items, p.Items)) {
+			if err := a.absorbShipment(target, sh); err != nil {
+				return nil, "", err
+			}
+			sh = target
+		}
 		mergePackage(sh, p, at, true)
 		return sh, "", a.storeShipment(sh)
 	}
-	// 2. Gleiche Bestellnummer: offene Sendungen dieser Bestellung.
+	// 2. Gleiche Bestellnummer: offene Sendungen dieser Bestellung; sind alle erledigt, diese – nie eine zweite daneben.
 	var open []*store.Shipment
 	if p.OrderNo != "" {
 		all, err := a.DB.ShipmentsByOrder(p.OrderNo)
@@ -279,6 +313,9 @@ func (a *App) applyPackage(ctx context.Context, j *store.Job, p mailPackage, mai
 			if sh.DoneAt == 0 {
 				open = append(open, sh)
 			}
+		}
+		if len(open) == 0 {
+			open = all
 		}
 	}
 	var placeholders []*store.Shipment // noch ohne Sendungsnummer
@@ -333,6 +370,48 @@ func (a *App) applyPackage(ctx context.Context, j *store.Job, p mailPackage, mai
 	sh := newShipment(j)
 	mergePackage(sh, p, at, true)
 	return sh, "", a.storeShipment(sh)
+}
+
+// orderPlaceholder: Kennt eine Sendung (aus der Mail eines Paketdienstes) keine Bestellnummer und nennt eine Meldung sie
+// jetzt, ist das der eine Eintrag dieser Bestellung ohne Sendungsnummer (auch erledigt). Keiner oder mehrere: nil.
+// taken: Sendungen, die schon einem anderen Paket gehören.
+func (a *App) orderPlaceholder(sh *store.Shipment, orderNo string, taken map[string]bool) (*store.Shipment, error) {
+	if sh.OrderNo != "" || orderNo == "" {
+		return nil, nil
+	}
+	all, err := a.DB.ShipmentsByOrder(orderNo)
+	if err != nil {
+		return nil, err
+	}
+	var found *store.Shipment
+	for _, o := range all {
+		if o.TrackingNo != "" || o.ID == sh.ID || taken[o.ID] {
+			continue
+		}
+		if found != nil {
+			return nil, nil
+		}
+		found = o
+	}
+	return found, nil
+}
+
+// absorbShipment lässt from in to aufgehen: to übernimmt Sendungsnummer, Dienst, Termin und den neueren Stand, behält
+// aber Artikel und Adresse. Ein neuer Stand öffnet wie überall eine erledigte Sendung wieder. Die Mails von from gehören danach zu to, seine Notiz hängt an der von to.
+func (a *App) absorbShipment(to, from *store.Shipment) error {
+	p := mailPackage{Merchant: from.Merchant, Carrier: from.Carrier, TrackingNo: from.TrackingNo, Items: from.Items, Status: from.Status,
+		StatusText: from.StatusText, Address: from.Address, DropPlace: from.DropPlace, Source: from.StatusSource}
+	if from.ExpectedAt > 0 {
+		p.Expected = time.UnixMilli(from.ExpectedAt).Format("2006-01-02")
+	}
+	mergePackage(to, p, from.StatusAt, len(to.Items) == 0)
+	if err := a.storeShipment(to); err != nil {
+		return err
+	}
+	if err := a.DB.MoveShipmentMails(from.ID, to.ID); err != nil {
+		return err
+	}
+	return a.removeShipment(from, to.JobID)
 }
 
 // newShipment: neue Sendung, deren Notiz die auslösende Mail ist (über MCP ohne Mail legt storeShipment eine an).
@@ -395,7 +474,7 @@ var shipAssignSchema = map[string]any{
 
 const shipAssignInstructions = `Eine Mail meldet den Stand eines Pakets. Zur selben Bestellung gibt es schon offene Sendungen. Ordne das Paket zu. Antworte ausschließlich im vorgegebenen JSON-Format.
 - ziel: id der Sendung, die dieses Paket ist; "neu", wenn es ein weiteres Paket der Bestellung ist (Teillieferung); "unklar", wenn sich das nicht sicher sagen lässt.
-- rest: nur bei "neu" und bei Sendungen ohne Sendungsnummer, deren Artikel jetzt in diesem Paket stecken: je solche Sendung die Artikel, die dort übrig bleiben (leer, wenn nichts übrig bleibt), preis wie bisher. Sonst leer.
+- rest: nur bei "neu" und bei Sendungen ohne Sendungsnummer, deren Artikel jetzt in diesem Paket stecken: je solche Sendung die Artikel, die dort übrig bleiben (leer, wenn nichts übrig bleibt), preis und waehrung wie bisher. Sonst leer.
 - Im Zweifel "unklar": eine falsche Zuordnung ist schlimmer als keine.`
 
 // assignPackage: Zuordnung durch die KI. Bei „unklar“ ändert sich kein Stand, die Sendungen tragen einen Hinweis.
@@ -490,6 +569,7 @@ func (a *App) storeShipment(sh *store.Shipment) error {
 	if err := a.syncShipmentItems(sh); err != nil {
 		return err
 	}
+	a.retitleShipment(prev, sh)
 	a.tagShipmentCity(prev, sh)
 	// Neuer Status oder anderer Liefertag aus Mail, Webhook oder MCP: die Sendung gilt wieder als neu.
 	if prev != nil && (prev.Status != sh.Status || prev.ExpectedAt != sh.ExpectedAt) {
@@ -517,6 +597,49 @@ func (a *App) storeShipment(sh *store.Shipment) error {
 		a.notify(config.NotifyShipments, title, store.Preview(body, 160), "/eintrag/"+sh.JobID)
 	}
 	return nil
+}
+
+// shipmentTitle: automatischer Notiztitel einer Sendung („Händler: Artikel, Artikel“).
+func (a *App) shipmentTitle(sh *store.Shipment) string {
+	title := firstNonEmpty(sh.Merchant, sh.Carrier, a.T("Sendung"))
+	if it := shipItemsText(sh.Items); it != "" {
+		title += ": " + it
+	}
+	return store.Preview(title, 80)
+}
+
+// retitleShipment zieht den automatischen Notiztitel nach, wenn sich die Artikel ändern (z. B. Bestellung in mehreren
+// Paketen). Ein Titel von Hand oder von der KI bleibt, ebenso der einer Notiz mit mehreren Sendungen.
+func (a *App) retitleShipment(prev, sh *store.Shipment) {
+	if prev == nil || sh.JobID == "" || len(sh.Items) == 0 {
+		return
+	}
+	old, title := a.shipmentTitle(prev), a.shipmentTitle(sh)
+	if old == title {
+		return
+	}
+	j, err := a.DB.Job(sh.JobID)
+	if err != nil {
+		logf("Sendung %s: Notiztitel: %v", sh.ID, err)
+		return
+	}
+	if j == nil {
+		return
+	}
+	d := parseDictation(j.Result)
+	if d == nil || d.Titel != old || len(d.Sendungen) > 1 {
+		return
+	}
+	d.Titel = title
+	data, err := json.Marshal(d)
+	if err != nil {
+		logf("Sendung %s: Notiztitel: %v", sh.ID, err)
+		return
+	}
+	j.Result, j.Title = string(data), strings.Replace(j.Title, old, title, 1)
+	if err := a.DB.SaveJob(j); err != nil {
+		logf("Sendung %s: Notiztitel: %v", sh.ID, err)
+	}
 }
 
 // tagShipmentCity: Ort der Lieferadresse als Tag an die Notiz der Sendung – bei neuer Sendung oder geändertem Ort
@@ -556,11 +679,7 @@ func (a *App) shipmentNote(sh *store.Shipment) error {
 	if sh.ID == "" {
 		sh.ID = store.NewID()
 	}
-	title := firstNonEmpty(sh.Merchant, sh.Carrier, a.T("Sendung"))
-	if it := shipItemsText(sh.Items); it != "" {
-		title += ": " + it
-	}
-	title = store.Preview(title, 80)
+	title := a.shipmentTitle(sh)
 	var facts []string
 	for _, f := range [][2]string{{"Händler", sh.Merchant}, {"Bestellnummer", sh.OrderNo}, {"Paketdienst", sh.Carrier}, {"Sendungsnummer", sh.TrackingNo}, {"Lieferadresse", sh.Address}, {"Ablageort", sh.DropPlace}} {
 		if f[1] != "" {
@@ -634,6 +753,9 @@ func cleanShipItems(items []store.ShipItem) []store.ShipItem {
 		if it.Price = math.Round(it.Price*100) / 100; it.Price < 0 {
 			it.Price = 0
 		}
+		if it.Currency = normCurrency(it.Currency); it.Price == 0 {
+			it.Currency = ""
+		}
 		if len(out) < 30 {
 			out = append(out, it)
 		}
@@ -641,20 +763,34 @@ func cleanShipItems(items []store.ShipItem) []store.ShipItem {
 	return out
 }
 
+// normCurrency: Währung als ISO-Kürzel in Großbuchstaben; Euro = "" (wie der Bestand). Unbekanntes bleibt, wie genannt.
+func normCurrency(s string) string {
+	switch s = strings.ToUpper(strings.TrimSpace(s)); s {
+	case "€", "EUR", "EURO":
+		return ""
+	case "$", "US$":
+		return "USD"
+	case "£":
+		return "GBP"
+	}
+	return store.Preview(s, 8)
+}
+
 // sameItems: gleiche Artikel (Name ohne Groß-/Kleinschreibung, Menge) – die Reihenfolge zählt nicht.
 // keepPrices: neue Artikel ohne Preis behalten den bekannten Preis gleichnamiger Artikel (eine Versandmail nennt
 // oft keine Preise, die Bestellbestätigung schon).
 func keepPrices(old, items []store.ShipItem) []store.ShipItem {
-	known := map[string]float64{}
+	known := map[string]store.ShipItem{}
 	for _, it := range old {
 		if it.Price > 0 {
-			known[strings.ToLower(it.Name)] = it.Price
+			known[strings.ToLower(it.Name)] = it
 		}
 	}
 	out := slices.Clone(items)
 	for i := range out {
 		if out[i].Price == 0 {
-			out[i].Price = known[strings.ToLower(out[i].Name)]
+			k := known[strings.ToLower(out[i].Name)]
+			out[i].Price, out[i].Currency = k.Price, k.Currency
 		}
 	}
 	return out

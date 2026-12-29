@@ -95,12 +95,22 @@ func (a *App) acceptHook(w http.ResponseWriter, r *http.Request, body []byte, de
 	if ms, err := strconv.ParseInt(fields["recordedAt"], 10, 64); err == nil && ms > 0 {
 		j.RecordedAt = ms
 	}
-	switch {
-	case trigger == "single-click-hold":
-		j.Mode = a.Cfg.TriggerSingle
-	case trigger == "double-click-hold":
-		j.Mode = a.Cfg.TriggerDouble
-	default:
+	belegung, err := a.gestures()
+	if err != nil {
+		logf("hook: Belegung der Gesten: %v", err)
+		hookReply(w, http.StatusInternalServerError, "Speicherfehler")
+		return
+	}
+	var kinds []string
+	switch trigger {
+	case "single-click-hold":
+		kinds = belegung.Hold
+	case "double-click-hold":
+		kinds = belegung.ClickHold
+	}
+	if len(kinds) > 0 {
+		j.Mode = gestureMode(kinds)
+	} else {
 		// Unbekannte Geste: sichtbar abweisen statt still verwerfen.
 		j.FailedAt = now
 		j.Mode, j.Failed, j.Error = "unbekannt", true, a.Tf("Unbekannte Geste „%s“ – keine Aktion zugeordnet", store.Preview(trigger, 60))
@@ -117,6 +127,15 @@ func (a *App) acceptHook(w http.ResponseWriter, r *http.Request, body []byte, de
 			return
 		}
 		j.AudioPath, j.AudioMime = path, audioMime
+	}
+	// Vor dem Auftrag: der Worker darf ihn nie ohne seine Belegung sehen.
+	if err := a.saveJobGesture(j, kinds); err != nil {
+		if j.AudioPath != "" {
+			os.Remove(j.AudioPath)
+		}
+		logf("hook: Belegung speichern: %v", err)
+		hookReply(w, http.StatusInternalServerError, "Speicherfehler")
+		return
 	}
 	created, err := a.DB.InsertJob(j)
 	if err != nil || !created {

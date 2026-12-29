@@ -40,6 +40,8 @@ type Dictation struct {
 	Anweisungen []string `json:"anweisungen,omitempty"`
 	// AnweisungenZeit: Zeitpunkt (ms) je Anweisung, gleiche Reihenfolge; Bezug für relative Zeitangaben darin. Fehlt bei Altbestand.
 	AnweisungenZeit []int64 `json:"anweisungen_zeit,omitempty"`
+	// AnweisungOffen: Die letzte Anweisung ist noch nicht ausgeführt (nur für Notizen mit Sendung, instructShipments).
+	AnweisungOffen bool `json:"anweisung_offen,omitempty"`
 	// Termin nur bei art termin.
 	Termin *Appointment `json:"termin_info,omitempty"`
 	// Bezug: Nummer der früheren Notiz, die diese fortsetzt (dann dieselbe Liste); 0 = eigenes Thema.
@@ -243,10 +245,21 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 		input += "\n\nNicht aufteilen: mehrere Dinge bleiben Punkte dieser einen Notiz, keine Rückfrage zum Aufteilen."
 	}
 	// Entscheidungsmodell vorab: sichere Antworten sind feste Vorgabe.
-	// Aktion (Auftrag an den Agenten) nur für Admins mit eingerichtetem Agenten.
-	withAction := a.agentReady() && j.Source != "mail"
-	decision, dcost := a.decideNote(ctx, j.ID, input, withAction)
+	// Zulässige Aktionen: Belegung der Ring-Geste, sonst Notiz, Termin und (mit eingerichtetem Agenten) Aktion.
+	kinds, ranked, noAgent, err := a.jobKinds(j, prev != nil, len(instructions) > 0)
+	if err != nil {
+		return err
+	}
+	withAction := slices.Contains(kinds, "aktion")
+	// Geste nur mit „Aktion“ belegt: direkt an den Agenten, ohne Einordnung.
+	if withAction && len(kinds) == 1 && len(answered) == 0 {
+		return a.directAction(j, nil, date)
+	}
+	decision, dcost := a.decideNote(ctx, j.ID, input, kinds, ranked)
 	addCost(&j.CostUSD, dcost)
+	if decision.surePlanning() {
+		return a.toPlanning(j)
+	}
 	// Sicherer Befehl an den Agenten: direkt weiter, ohne KI-Auswertung (außer der Nutzer hat etwas angewiesen).
 	if withAction && decision.sureAction() && len(instructions) == 0 && len(answered) == 0 {
 		return a.directAction(j, decision, date)
@@ -262,11 +275,8 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 			return err
 		}
 	}
-	input += decision.hint()
-	instr, schema := dictationInstructions, dictationSchema
-	if withAction {
-		instr, schema = dictationInstructions+agentActionRule, dictationSchemaWithAction()
-	}
+	input += decision.hint() + kindHint(kinds, ranked)
+	instr, schema := dictationSetup(kinds)
 	req := openai.Request{
 		Prompt: "notiz_auswertung", Instructions: instr, MaxOutputTokens: 3000,
 		ReasoningEffort: a.Cfg.PlanReasoningEffort, SchemaName: "diktat", Schema: schema,
@@ -297,6 +307,9 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 		}
 		return plain(err.Error())
 	}
+	if full.Art == "planung" && slices.Contains(kinds, "planung") {
+		return a.toPlanning(j)
+	}
 	d := full.Dictation
 	d.ArtKI = d.Art
 	if prev != nil {
@@ -317,6 +330,9 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 		if h = store.Preview(h, 200); h != "" && len(hints) < 4 {
 			hints = append(hints, h)
 		}
+	}
+	if noAgent {
+		hints = append(hints, a.T("Aktion nicht möglich: kein Agent gekoppelt – als Notiz gespeichert."))
 	}
 	d.Hinweise = hints
 	have := map[string]bool{}
@@ -356,8 +372,8 @@ func (a *App) analyseDictation(ctx context.Context, j *store.Job) error {
 
 	// Termin: eigener Zeitpunkt statt Liste. Ohne brauchbaren Zeitpunkt bleibt es eine Notiz mit sichtbarem Hinweis.
 	d.Termin = nil
-	if d.Art == "termin" && decision.sureNote() {
-		d.Art = "notiz" // Vorgabe des Entscheidungsmodells: kein Termin
+	if d.Art == "termin" && (decision.sureNote() || !slices.Contains(kinds, "termin")) {
+		d.Art = "notiz" // Vorgabe des Entscheidungsmodells oder der Geste: kein Termin
 	}
 	if d.Art == "termin" {
 		ap, err := appointmentTimes(full.RawTermin, j.RecordedAt)
@@ -630,6 +646,7 @@ func (a *App) reevaluate(j *store.Job, d *Dictation, text string, at int64) erro
 	}
 	d.Anweisungen = append(d.Anweisungen, text)
 	d.AnweisungenZeit = append(d.AnweisungenZeit, at)
+	d.AnweisungOffen = true
 	// Neue Anweisung: die KI teilt neu ein (die Liste von Hand gilt nicht mehr), mit der Liste, in der die Notiz jetzt steht.
 	// Die Punkte fallen erst mit der neuen Auswertung weg.
 	if l, _ := a.jobList(j.ID); l != nil {
@@ -1314,7 +1331,8 @@ func (a *App) handleList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "fehlt", "Liste nicht gefunden")
 		return
 	}
-	items, err := a.DB.ListItems(l.ID)
+	past := a.pastBefore()
+	items, err := a.DB.ListItemsRecent(l.ID, past)
 	if err != nil {
 		writeErr(w, 500, "speicher", "Datenbankfehler")
 		return
@@ -1339,7 +1357,7 @@ func (a *App) handleList(w http.ResponseWriter, r *http.Request) {
 		list = append(list, im)
 	}
 	m["punkte"] = list
-	m["vergangen_vor"] = a.pastBefore()
+	m["vergangen_vor"] = past
 	if a.Notes != nil && l.JoplinPushedAt != 0 {
 		m["joplin_id"] = l.JoplinID
 	}

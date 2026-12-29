@@ -9,6 +9,23 @@ Version numbers X.Y.Z:
 
 Own builds show X.Y.Z.A: **A** is a local build counter (one per deployed change, starting at 1 for every new X.Y.Z); it never appears in Git or releases, so one version can collect several changes.
 
+## [5.4.0] - 2026-12-29
+
+### Added
+- Ring gestures: drag note, appointment, planning and action to "Hold", "Click + hold" or "Inactive"; with several the AI picks, preferring the upper ones (Account → Pebble app).
+
+### Fixed
+- Lists: checked items stay struck through in place until the configured time is up.
+- Shipments: an AI instruction (e.g. "ready for pickup at …") now updates the shipment's status instead of turning the note into a list item.
+- Shipments: a carrier mail without order number no longer stays a second entry once the shop reports its tracking number.
+- Shipments: payment status mails now go to their order (or create it) and list the ordered items.
+- Shipments: a mail about an already completed order no longer creates a second entry.
+- Shipments: the title now follows when an order is split into several packages.
+
+### Changed
+- Shipments: item prices are kept in any currency, not only euro.
+- Webhooks: configured senders may send ten times the calls per minute; unknown ones keep the limit.
+
 ## [5.3.0] - 2026-12-22
 
 ### Added

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"pebble-webhook/internal/openai"
@@ -31,7 +32,9 @@ var (
 		{"notiz", "Notiz", "Alles ohne festen Zeitpunkt: Gedanke, Information, Wunsch, etwas zum Merken, Sammeln oder Erledigen."},
 	}
 	// decisionAction: zusätzliche Antwort auf „typ“ für Admins mit eingerichtetem Agenten.
-	decisionAction   = decisionOption{"aktion", "Aktion", "Ein Befehl an den Server-Agenten, jetzt etwas auf Servern, Containern, VMs oder Diensten zu tun oder zu prüfen: neu starten, Updates einspielen, Status, Speicherplatz oder Logs prüfen, Dienst reparieren. Keine Gedanken oder Aufgaben für später."}
+	decisionAction = decisionOption{"aktion", "Aktion", "Ein Befehl an den Server-Agenten, jetzt etwas auf Servern, Containern, VMs oder Diensten zu tun oder zu prüfen: neu starten, Updates einspielen, Status, Speicherplatz oder Logs prüfen, Dienst reparieren. Keine Gedanken oder Aufgaben für später."}
+	// decisionPlanning: zusätzliche Antwort, wenn die Ring-Geste auch „Planung“ zulässt.
+	decisionPlanning = decisionOption{"planung", "Planung", "Ein Vorhaben oder eine Frage, zu der gründlich recherchiert und geantwortet werden soll: Kaufberatung, Vergleich, Reise, Projekt, „finde heraus“, „plane“, oder die Fortsetzung einer solchen Planung. Keine Gedanken, Merkpunkte oder einzelnen Aufgaben."}
 	decisionContents = []decisionOption{
 		{"film", "Film", "Ein Kinofilm oder Spielfilm."},
 		{"serie", "Serie", "Eine Fernseh- oder Streamingserie."},
@@ -157,18 +160,18 @@ func (a *App) sureList(ans map[string]openai.DecisionAnswer, byKey map[string]*s
 }
 
 // decideNote: Einordnung der Notiz vor der Auswertung (nil = kein Entscheidungsmodell eingerichtet oder keine Antwort).
-// withAction: auch „Aktion“ (Befehl an den Agenten) als Typ anbieten.
-func (a *App) decideNote(ctx context.Context, jobID, text string, withAction bool) (*noteDecision, *float64) {
+// allowed: zulässige Aktionen (gestureKinds); nur sie stehen als Typ zur Wahl, eine einzige steht ohne Frage fest.
+// ranked: ihre Reihenfolge zählt mit (rankChoice).
+func (a *App) decideNote(ctx context.Context, jobID, text string, allowed []string, ranked bool) (*noteDecision, *float64) {
 	if a.AI.FirstFor("notiz_entscheidung") == nil {
 		return nil, nil
 	}
-	kinds, kindQ := decisionKinds, "Ist diese Sprachnotiz ein Termin oder eine Notiz?"
-	if withAction {
-		kinds, kindQ = append(append([]decisionOption{}, decisionKinds...), decisionAction), "Ist diese Sprachnotiz ein Termin, eine Notiz oder ein Befehl an den Server-Agenten (Aktion)?"
-	}
+	kinds := decisionKindsOf(allowed)
 	questions := map[string]openai.DecisionQuestion{
-		"typ":    {Type: "choice", Instructions: kindQ + decisionData, Criteria: decisionCriteria(kinds)},
 		"inhalt": {Type: "choice", Instructions: "Worum geht es in dieser Sprachnotiz hauptsächlich?" + decisionData, Criteria: decisionCriteria(decisionContents)},
+	}
+	if len(kinds) > 1 {
+		questions["typ"] = openai.DecisionQuestion{Type: "choice", Instructions: kindQuestion(kinds) + decisionData, Criteria: decisionCriteria(kinds)}
 	}
 	crit, byKey, err := a.listChoices()
 	if err != nil {
@@ -182,6 +185,14 @@ func (a *App) decideNote(ctx context.Context, jobID, text string, withAction boo
 		return nil, cost
 	}
 	t, tc := choice(answers, "typ")
+	if len(kinds) == 1 {
+		t, tc = kinds[0].Key, 1
+	} else if ranked && t != "" {
+		raw := t
+		if t, tc = rankChoice(answers["typ"], allowed); t != raw {
+			logf("Auftrag %s: Typ %s statt %s wegen der Reihenfolge der Ring-Geste", jobID, t, raw)
+		}
+	}
 	if t == "" {
 		logf("Auftrag %s: Entscheidungsmodell hat den Typ nicht beantwortet", jobID)
 		return nil, cost
@@ -196,6 +207,33 @@ func (a *App) decideNote(ctx context.Context, jobID, text string, withAction boo
 		}
 	}
 	return d, cost
+}
+
+// decisionKindsOf: Antworten auf „typ“ zu den zulässigen Aktionen.
+func decisionKindsOf(allowed []string) []decisionOption {
+	var out []decisionOption
+	for _, o := range append(slices.Clone(decisionKinds), decisionAction, decisionPlanning) {
+		if slices.Contains(allowed, o.Key) || (o.Key == "notiz" && slices.Contains(allowed, "diktat")) {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// kindQuestion: Frage nach dem Typ, nennt genau die zulässigen Antworten.
+func kindQuestion(kinds []decisionOption) string {
+	names := map[string]string{"termin": "ein Termin", "notiz": "eine Notiz", "aktion": "ein Befehl an den Server-Agenten (Aktion)", "planung": "ein Vorhaben zum Recherchieren (Planung)"}
+	parts := make([]string, len(kinds))
+	for i, k := range kinds {
+		parts[i] = names[k.Key]
+	}
+	last := len(parts) - 1
+	return "Ist diese Sprachnotiz " + strings.Join(parts[:last], ", ") + " oder " + parts[last] + "?"
+}
+
+// surePlanning: sicher eine Planung (nur wenn die Geste sie zulässt).
+func (d *noteDecision) surePlanning() bool {
+	return d != nil && d.Typ == "planung" && d.TypSicher >= d.MindestSicher
 }
 
 // sureNote: sicher kein Termin.

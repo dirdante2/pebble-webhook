@@ -40,13 +40,14 @@ var mcpToolsNotes = []map[string]any{
 			"pakete": map[string]any{"type": "array", "description": "Höchstens 50 Pakete", "items": map[string]any{"type": "object", "required": []string{"status"}, "properties": map[string]any{
 				"id":             map[string]any{"type": "string", "description": "Kennung einer bestehenden Sendung (aus sendungen), wenn bekannt"},
 				"neu":            map[string]any{"type": "boolean", "description": "true = sicher ein weiteres Paket (Teillieferung), nicht zuordnen"},
-				"haendler":       map[string]any{"type": "string", "description": "Shop, z. B. Amazon"},
+				"haendler":       map[string]any{"type": "string", "description": "Shop oder Marktplatz, z. B. Amazon, Alibaba (nicht der einzelne Verkäufer)"},
 				"bestellnummer":  map[string]any{"type": "string"},
 				"paketdienst":    map[string]any{"type": "string", "description": "DHL, Deutsche Post, Hermes, DPD, GLS, UPS, FedEx, Amazon …"},
 				"sendungsnummer": map[string]any{"type": "string"},
 				"artikel": map[string]any{"type": "array", "items": map[string]any{"type": "object", "required": []string{"name"}, "properties": map[string]any{
 					"name": map[string]any{"type": "string"}, "menge": map[string]any{"type": "integer"},
-					"preis": map[string]any{"type": "number", "description": "Einzelpreis in Euro, z. B. 12.99"}}}},
+					"preis":    map[string]any{"type": "number", "description": "Einzelpreis in der Währung der Bestellung, z. B. 12.99 (nie umrechnen)"},
+					"waehrung": map[string]any{"type": "string", "description": "Währung des Preises als ISO-Kürzel, z. B. USD; Vorgabe EUR"}}}},
 				"status":        map[string]any{"type": "string", "enum": store.ShipStates, "description": "bestellt, etikett (Versandetikett erstellt, noch nicht übergeben), versendet, verzoegert, in_zustellung, zustellversuch (gescheitert, neuer Versuch), abholbereit (Filiale/Packstation), zugestellt (abgegeben, auch beim Nachbarn), ruecksendung (zurück an Absender), storniert, problem (beschädigt, verloren, sonstiges)"},
 				"status_text":   map[string]any{"type": "string", "description": "Stand in einem Satz, z. B. „Beim Nachbarn Nr. 5 abgegeben“ oder „Zustellung verschiebt sich auf Montag“; eine Nachricht des Zustellers wörtlich anhängen („Nachricht des Zustellers: …“)"},
 				"status_zeit":   map[string]any{"type": "string", "description": "Zeitpunkt des Stands JJJJ-MM-TTTHH:MM (Ortszeit); leer = jetzt"},
@@ -274,7 +275,7 @@ func (a *App) mcpShipments(withDone bool) (string, error) {
 		for _, it := range sh.Items {
 			t := fmt.Sprintf("%d× %s", it.Qty, it.Name)
 			if it.Price > 0 {
-				t += " " + a.Tf("à %s €", strings.Replace(fmt.Sprintf("%.2f", it.Price), ".", ",", 1))
+				t += " " + a.Tf("à %s", strings.Replace(fmt.Sprintf("%.2f", it.Price), ".", ",", 1)+" "+firstNonEmpty(it.Currency, "€"))
 			}
 			items = append(items, t)
 		}

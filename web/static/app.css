@@ -1230,3 +1230,24 @@ body.mitleiste { --leistehoehe: 4.1rem; padding-bottom: calc(var(--leistehoehe) 
 .leistetext { flex: 1; min-width: 0; font-weight: 600; }
 .leisteplus.btn { width: 2.75rem; min-height: 2.75rem; padding: 0; flex: none; border-color: var(--akzent); color: var(--akzent); font-size: 1.5rem; line-height: 1; }
 .leisteplus.btn:active { background: var(--akzent); color: var(--akzent-text); }
+
+/* Ring-Gesten: zwei Spalten (Halten, Klick + Halten), darunter Inaktiv; Karten werden gezogen */
+.gestenbrett { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; margin: .6rem 0; }
+.gestenfeld { min-width: 0; min-height: 9rem; padding: .6rem; border: 2px solid var(--linie); border-radius: 16px; }
+.gestenfeld h2 { margin: 0; font-size: 1rem; }
+.gestenfeld > p { margin: .1rem 0 .4rem; font-size: .8rem; }
+.gestenfeld.inaktiv { grid-column: 1 / -1; min-height: 6rem; border-style: dashed; }
+.gestenfeld.inaktiv .gestenkarte { opacity: .7; }
+.gestenfeld.ziel { border-color: var(--akzent); background: color-mix(in srgb, var(--akzent) 10%, transparent); }
+.gestenkarte { display: flex; align-items: center; gap: .5rem; min-height: 3.25rem; margin: .4rem 0 0; padding: .45rem .6rem; border: 1px solid var(--linie); border-radius: 12px; background: var(--flaeche);
+  cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.gestenkarte svg { width: 1.4rem; height: 1.4rem; flex: none; }
+.gestenkarte span { min-width: 0; overflow-wrap: anywhere; }
+.gestenkarte small { display: block; color: var(--leise); font-size: .78rem; line-height: 1.25; }
+.gestenkarte small.warnung { color: var(--warn); }
+.gestenkarte:focus-visible { outline: 2px solid var(--akzent); outline-offset: 2px; }
+.gestenkarte.ziehen { position: relative; z-index: 4; cursor: grabbing; opacity: .9; box-shadow: 0 6px 18px rgb(0 0 0 / .35); }
+@media (max-width: 520px) { .gestenkarte .beschreibung { display: none; } }
+.gestenbrett { position: relative; }
+.gestenbalken { position: absolute; z-index: 5; height: 5px; margin-top: -2.5px; border-radius: 3px; background: var(--akzent); pointer-events: none; }
+.gestenbalken[hidden] { display: none; }

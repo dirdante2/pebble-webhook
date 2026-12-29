@@ -24,6 +24,7 @@ var Prompts = []Prompt{
 	{ID: "mail_auswertung", Title: "Sendung erkennen", Text: "Erkennt Sendungen und Bestellungen in einer E-Mail.", Channel: ChannelMid},
 	{ID: "sendung_zuordnen", Title: "Paket zuordnen", Text: "Ordnet eine gemeldete Lieferung einer bekannten Sendung zu.", Channel: ChannelMid},
 	{ID: "sendung_details", Title: "Sendungsdetails", Text: "Ergänzt Eckdaten zu einer Sendung im Hintergrund.", Channel: ChannelMid},
+	{ID: "sendung_anweisung", Title: "Anweisung zur Sendung", Text: "Übernimmt eine KI-Anweisung in Stand und Daten einer Sendung.", Channel: ChannelMid},
 	{ID: "planung_entscheidung", Title: "Planung vorab entscheiden", Text: "Prüft über das Entscheidungsmodell, zu welcher offenen Planung eine Runde gehört.", Channel: ChannelDecision, Fixed: true},
 	{ID: "planung_zuordnung", Title: "Planung zuordnen", Text: "Ordnet eine neue Runde der passenden offenen Planung zu.", Channel: ChannelLow},
 	{ID: "planung_recherche", Title: "Planungs-Recherche", Text: "Recherchiert den Stand einer Planung im Web und fasst ihn zusammen.", Channel: ChannelResearch},

@@ -264,14 +264,23 @@ func (a *App) webhookRefsSave(hookID string, m map[string]string) error {
 
 // --- Eingang ---
 
+// hookKnownFactor: ein eingerichteter Webhook (gültiges Token) darf so viel mal mehr Aufrufe je Minute wie eine
+// unbekannte Adresse – ein Absender holt nach einem Ausfall viele Meldungen am Stück nach.
+const hookKnownFactor = 10
+
 // handleWebhook nimmt eine Zustellung an: Token → Nutzer und Webhook, Signatur, dann die Art.
+// Grenze je Minute: ohne gültiges Token je Adresse, mit Token je Webhook (hookKnownFactor).
 func (s *System) handleWebhook(w http.ResponseWriter, r *http.Request) {
-	if !s.allow("hook:"+s.clientIP(r), s.Cfg.HookRatePerMin) {
+	token := r.Header.Get(s.Cfg.HookTokenHeader)
+	tok, ok := s.DB.TokenUser(store.TokenHook, token)
+	limitKey, limit := "hook:"+s.clientIP(r), s.Cfg.HookRatePerMin
+	if ok {
+		limitKey, limit = "hook-token:"+tok.ID, limit*hookKnownFactor
+	}
+	if !s.allow(limitKey, limit) {
 		hookReply(w, http.StatusTooManyRequests, "zu viele Anfragen")
 		return
 	}
-	token := r.Header.Get(s.Cfg.HookTokenHeader)
-	tok, ok := s.DB.TokenUser(store.TokenHook, token)
 	if !ok {
 		hookReply(w, http.StatusUnauthorized, "nicht angemeldet")
 		return
@@ -615,12 +624,12 @@ func (a *App) webhookApply(ctx context.Context, hook webhookEntry, event string,
 			longNames = append(longNames, name)
 		}
 		item := store.ShipItem{Name: name, Qty: it.Quantity}
-		if it.UnitPrice != nil && strings.EqualFold(it.UnitPrice.Currency, "EUR") {
+		if it.UnitPrice != nil && strings.TrimSpace(it.UnitPrice.Currency) != "" { // ohne Währung: Preis unbekannt
 			f, err := it.UnitPrice.Amount.Float64()
 			if err != nil || f < 0 {
 				return nil, webhookInputError("Preis nicht lesbar")
 			}
-			item.Price = f
+			item.Price, item.Currency = f, normCurrency(it.UnitPrice.Currency)
 		}
 		pk.Items = append(pk.Items, item)
 		if it.ImageURL != "" {
@@ -653,6 +662,16 @@ func (a *App) webhookApply(ctx context.Context, hook webhookEntry, event string,
 	// eine aus einer Mail); sonst ein weiteres Paket. Nie in die Sendung eines anderen Pakets.
 	pk.TrackingNo, pk.Items = store.NormTracking(pk.TrackingNo), cleanShipItems(pk.Items)
 	adopted, assigned := false, false // assigned: die KI hat zugeordnet und schon gespeichert
+	if sh != nil && in.ShipmentID != "" && sh.TrackingNo == "" && pk.TrackingNo != "" {
+		// Bekanntes Paket bekommt seine Nummer, die Mail des Paketdienstes war schneller: deren Eintrag geht hier auf.
+		if byNo, err := a.DB.ShipmentByTracking(pk.TrackingNo); err != nil {
+			return nil, err
+		} else if byNo != nil && byNo.ID != sh.ID && byNo.OrderNo == "" {
+			if err := a.absorbShipment(sh, byNo); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if sh == nil && in.ShipmentID != "" {
 		taken := map[string]bool{}
 		for k, id := range refs {
@@ -664,6 +683,15 @@ func (a *App) webhookApply(ctx context.Context, hook webhookEntry, event string,
 			return nil, err
 		} else if byNo != nil && !taken[byNo.ID] {
 			sh = byNo
+			// Aus der Mail des Paketdienstes ohne Bestellnummer: geht im Eintrag der Bestellung auf.
+			if o, err := a.orderPlaceholder(byNo, in.OrderID, taken); err != nil {
+				return nil, err
+			} else if o != nil {
+				if err := a.absorbShipment(o, byNo); err != nil {
+					return nil, err
+				}
+				sh, adopted = o, refs[orderKey] == o.ID
+			}
 		}
 		if sh == nil && in.OrderID != "" {
 			// Sendungen derselben Bestellung aus Mail oder MCP: nie eine zweite daneben anlegen. Ohne eigene
@@ -860,11 +888,7 @@ func (a *App) shortenShipItems(shipmentID string, titles []string) {
 		return
 	}
 	if j, err := a.DB.Job(sh.JobID); err == nil && j != nil && j.Source == "webhook" {
-		title := firstNonEmpty(sh.Merchant, sh.Carrier, a.T("Sendung"))
-		if it := shipItemsText(sh.Items); it != "" {
-			title += ": " + it
-		}
-		title = store.Preview(title, 80)
+		title := a.shipmentTitle(sh)
 		if d := parseDictation(j.Result); d != nil {
 			d.Titel = title
 			for i, m := range d.Medien { // Bildunterschriften der Artikelbilder mitkürzen

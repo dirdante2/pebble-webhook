@@ -29,7 +29,7 @@ type Field struct {
 	Setup  bool `json:"-"`
 }
 
-// triggerLabels: Anzeige der Aktionen einer Geste.
+// triggerLabels: Startbelegung der Gesten im Einrichtungsassistenten; danach gilt die Seite Ring-Gesten (kv „gesten“).
 var triggerLabels = map[string]string{"diktat": "Notiz", "planung": "Planung (Recherche mit Antwort)"}
 
 // providerLabels: Anzeige der Anbieter eines KI-Bereichs.
@@ -93,12 +93,12 @@ var Fields = []Field{
 	{Key: "TRUSTED_PROXY", Group: "Adresse", Label: "Reverse-Proxy", Help: "IP des Proxys davor; nur von dort wird X-Real-IP geglaubt. Leer = keiner.", Kind: "text"},
 
 	{Key: "HOOK_TOKEN_HEADER", Group: "Pebble-App", Label: "Header für den Token", Help: "Name des Headers, in dem die Pebble-App das Webhook-Token mitschickt; fest vorgegeben.", Kind: "text", Default: "X-Webhook-Token", Required: true, Hidden: true},
-	{Key: "TRIGGER_SINGLE", Group: "Pebble-App", Label: "Geste „Halten“", Help: "Was eine Aufnahme mit „Halten“ auslöst.", Kind: "choice", Default: "diktat", Choices: []string{"diktat", "planung"}, Labels: triggerLabels},
-	{Key: "TRIGGER_DOUBLE", Group: "Pebble-App", Label: "Geste „Klick + Halten“", Help: "Was eine Aufnahme mit „Klick + Halten“ auslöst.", Kind: "choice", Default: "planung", Choices: []string{"diktat", "planung"}, Labels: triggerLabels},
+	{Key: "TRIGGER_SINGLE", Group: "Pebble-App", Label: "Geste „Halten“", Help: "Was eine Aufnahme mit „Halten“ auslöst.", Kind: "choice", Default: "diktat", Choices: []string{"diktat", "planung"}, Labels: triggerLabels, Hidden: true, Setup: true},
+	{Key: "TRIGGER_DOUBLE", Group: "Pebble-App", Label: "Geste „Klick + Halten“", Help: "Was eine Aufnahme mit „Klick + Halten“ auslöst.", Kind: "choice", Default: "planung", Choices: []string{"diktat", "planung"}, Labels: triggerLabels, Hidden: true, Setup: true},
 	{Key: "RING_CAPACITY_HOURS", Group: "Pebble-App", Label: "Kapazität eines Rings (Stunden Aufnahme)", Help: "Vorgabe für neue Ringe; Pebble nennt 12–15 Stunden. Warnungen bei 60, 80 und 95 %.", Kind: "int", Default: "12"},
 	{Key: "HOOK_MAX_MB", Group: "Pebble-App", Label: "Größte Aufnahme (MB)", Help: "Größere Aufnahmen weist der Webhook ab.", Kind: "int", Default: "25"},
 	{Key: "ANHANG_MAX_MB", Group: "Pebble-App", Label: "Größter Anhang (MB)", Help: "Größere Dateien nimmt die Web-App bzw. der MCP-Server als Anhang einer Notiz nicht an.", Kind: "int", Default: "25"},
-	{Key: "HOOK_RATE_PER_MIN", Group: "Pebble-App", Label: "Aufrufe je Minute", Help: "Höchstens so viele Webhook-Aufrufe je Minute; mehr werden abgewiesen (Schutz vor Missbrauch).", Kind: "int", Default: "30"},
+	{Key: "HOOK_RATE_PER_MIN", Group: "Pebble-App", Label: "Aufrufe je Minute", Help: "Höchstens so viele Webhook-Aufrufe je Minute und Adresse; mehr werden abgewiesen (Schutz vor Missbrauch). Eingerichtete Webhooks dürfen das Zehnfache.", Kind: "int", Default: "30"},
 	{Key: "HOOK_MITSCHNITT", Group: "Pebble-App", Label: "Zustellungen mitschneiden", Help: "Nur zur Fehlersuche: jede Zustellung der Pebble-App liegt roh und unverschlüsselt in einem eigenen Ordner unter DATA_DIR/mitschnitt/<nutzer>/ (die letzten 200), mit allen Headern, Feldern und dem Audio. Ausschalten löscht die Mitschnitte bei der nächsten Zustellung.", Kind: "choice", Default: "inaktiv", Choices: []string{"aktiv", "inaktiv"}},
 
 	{Key: "KI_ZUGAENGE", Group: "KI-Zugänge", Label: "KI-Zugänge", Kind: "json", Hidden: true},

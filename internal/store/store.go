@@ -1472,7 +1472,8 @@ func scanPlanning(r scanner) (*Planning, error) {
 	return &p, err
 }
 
-func (s *Store) CreatePlanning() (*Planning, error) {
+// Trägt der Auftrag from schon eine Nummer (Notiz, die sich als Planung erwies), übernimmt die Planung sie.
+func (s *Store) CreatePlanning(from *Job) (*Planning, error) {
 	p := &Planning{ID: NewID(), Status: "offen", CreatedAt: Now(), UpdatedAt: Now()}
 	p.JoplinID = DerivedID("planung:" + p.ID)
 	tx, err := s.DB.Begin()
@@ -1480,7 +1481,12 @@ func (s *Store) CreatePlanning() (*Planning, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if p.Nr, err = takeNr(tx); err != nil {
+	if from != nil && from.Nr > 0 {
+		p.Nr = from.Nr
+		if _, err := tx.Exec(`UPDATE jobs SET nr = 0 WHERE id = ?`, from.ID); err != nil {
+			return nil, err
+		}
+	} else if p.Nr, err = takeNr(tx); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(`INSERT INTO plannings (id, status, joplin_id, created_at, updated_at, nr) VALUES (?,?,?,?,?,?)`,
@@ -1488,6 +1494,18 @@ func (s *Store) CreatePlanning() (*Planning, error) {
 		return nil, err
 	}
 	return p, tx.Commit()
+}
+
+// ClearJobNr nimmt einem Auftrag seine Nummer (Planungsrunden laufen unter der Nummer ihrer Planung).
+func (s *Store) ClearJobNr(j *Job) error {
+	if j.Nr == 0 {
+		return nil
+	}
+	if _, err := s.DB.Exec(`UPDATE jobs SET nr = 0 WHERE id = ?`, j.ID); err != nil {
+		return err
+	}
+	j.Nr = 0
+	return nil
 }
 
 // Planning liefert eine sichtbare Planung; eine im Papierkorb gilt als nicht vorhanden (dafür PlanningAny).
@@ -2245,11 +2263,17 @@ func (s *Store) ListItems(listID string) ([]*ListItem, error) {
 	return s.queryItems(`WHERE i.list_id = ? ORDER BY i.done_at != 0, i.created_at DESC, i.rowid DESC`, listID)
 }
 
-// ItemsActive liefert die Punkte aller Listen in einem Zug, je Liste wie ListItems sortiert. doneAfter > 0: nur
-// offene und die nach doneAfter erledigten (Listenübersicht); 0 = alle.
+// ListItemsRecent wie ListItems, aber nach doneAfter Erledigtes behält seinen Platz zwischen den offenen; nur
+// älteres steht hinten (Listenseite der Web-App).
+func (s *Store) ListItemsRecent(listID string, doneAfter int64) ([]*ListItem, error) {
+	return s.queryItems(`WHERE i.list_id = ? ORDER BY (i.done_at != 0 AND i.done_at <= ?), i.created_at DESC, i.rowid DESC`, listID, doneAfter)
+}
+
+// ItemsActive liefert die Punkte aller Listen in einem Zug. doneAfter > 0: nur offene und die nach doneAfter
+// erledigten, diese an ihrem Platz wie bei ListItemsRecent (Listenübersicht); 0 = alle, sortiert wie ListItems.
 func (s *Store) ItemsActive(doneAfter int64) ([]*ListItem, error) {
 	if doneAfter > 0 {
-		return s.queryItems(`WHERE (i.done_at = 0 OR i.done_at > ?) ORDER BY i.list_id, i.done_at != 0, i.created_at DESC, i.rowid DESC`, doneAfter)
+		return s.queryItems(`WHERE (i.done_at = 0 OR i.done_at > ?) ORDER BY i.list_id, i.created_at DESC, i.rowid DESC`, doneAfter)
 	}
 	return s.queryItems(`WHERE 1 ORDER BY i.list_id, i.done_at != 0, i.created_at DESC, i.rowid DESC`)
 }

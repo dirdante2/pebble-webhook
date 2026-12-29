@@ -180,15 +180,19 @@ func (a *App) step(ctx context.Context, j *store.Job) error {
 			// Mail: erst prüfen, ob sie eine Sendung meldet; sonst wie jede Notiz.
 			// Mail: Vorstufen (auslesen, prüfen); gefährlich → angehalten bis zur Freigabe. Danach nach der Einordnung
 			// des Entscheidungsmodells: sicher Notiz → gleich die Notiz-Auswertung, sonst erst auf Sendung prüfen.
-			handled := false
-			if isWebhookShipmentJob(j) {
+			// Notiz einer Sendung: eine KI-Anweisung ändert die Sendung selbst, nie die Notiz-Auswertung.
+			handled, err := a.instructShipments(ctx, j)
+			if err != nil {
+				return err
+			}
+			if !handled && isWebhookShipmentJob(j) {
 				// Sendungs-Ereignis eines Webhooks, das nicht sicher zuzuordnen war: die KI ordnet zu.
 				if err := a.webhookAssignJob(ctx, j); err != nil {
 					return err
 				}
 				handled = true
 			}
-			if j.Source == "mail" {
+			if !handled && j.Source == "mail" {
 				held, err := a.prepareMail(ctx, j)
 				if err != nil {
 					return err
@@ -210,6 +214,9 @@ func (a *App) step(ctx context.Context, j *store.Job) error {
 			if !handled {
 				if err := a.analyseDictation(ctx, j); err != nil {
 					return err
+				}
+				if j.Mode == "planung" {
+					return nil // als Planung erkannt: weiter mit der Zuordnung
 				}
 			}
 			j.State = store.StateProcessed

@@ -1059,10 +1059,15 @@ func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "speicher", "Datenbankfehler")
 		return
 	}
+	g, err := a.gestures()
+	if err != nil {
+		writeErr(w, 500, "speicher", "Datenbankfehler")
+		return
+	}
 	out := map[string]any{
 		"version": a.Version, "statistik": telemetryAvailable(), "audio_unbekannt": a.scanAudio(), "warteschlange": counts.Open, "fehlgeschlagen": counts.Failed,
 		"einstellungen": map[string]any{
-			"halten": a.Cfg.TriggerSingle, "doppelklick_halten": a.Cfg.TriggerDouble, "leer_stunden": a.Cfg.EmptyRetentionHours,
+			"halten": g.Hold, "doppelklick_halten": g.ClickHold, "leer_stunden": a.Cfg.EmptyRetentionHours,
 			"limit_usd": a.Cfg.ResearchLimitUSD, "papierkorb_tage": a.Cfg.TrashRetentionDays, "schliessen_tage": a.Cfg.AutoCloseDays,
 			"listen_aktiv_minuten": a.Cfg.DoneActiveMinutes, "besuch_pause_minuten": a.Cfg.VisitGapMinutes,
 		},
@@ -1415,9 +1420,14 @@ func (a *App) handlePebbleSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "speicher", "Datenbankfehler")
 		return
 	}
+	g, err := a.gestures()
+	if err != nil {
+		writeErr(w, 500, "speicher", "Datenbankfehler")
+		return
+	}
 	writeJSON(w, 200, map[string]any{
 		"url": a.Cfg.PublicURL + pathHook, "header": a.Cfg.HookTokenHeader, "token": access.Token, "secret": access.Secret,
-		"halten": a.Cfg.TriggerSingle, "doppelklick_halten": a.Cfg.TriggerDouble, "transkription": pebbleMode(a.KI().AI),
+		"halten": g.Hold, "doppelklick_halten": g.ClickHold, "transkription": pebbleMode(a.KI().AI),
 		"max_mb": a.Cfg.HookMaxBytes >> 20, "letzter_test": a.lastPebbleTest(),
 	})
 }

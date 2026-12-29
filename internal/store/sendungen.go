@@ -34,7 +34,9 @@ var ShipStates = []string{ShipOrdered, ShipLabel, ShipShipped, ShipDelayed, Ship
 type ShipItem struct {
 	Name  string  `json:"name"`
 	Qty   int     `json:"menge"`
-	Price float64 `json:"preis,omitempty"` // Einzelpreis in Euro; 0 = unbekannt
+	Price float64 `json:"preis,omitempty"` // Einzelpreis; 0 = unbekannt
+	// Currency: Währung des Preises als ISO-Kürzel („USD“); "" = Euro. Nie umgerechnet.
+	Currency string `json:"waehrung,omitempty"`
 }
 
 type Shipment struct {
@@ -382,6 +384,15 @@ func (s *Store) RemoveShipment(id string) error {
 	if err == nil {
 		err = syncArt(s.DB, job)
 	}
+	return err
+}
+
+// MoveShipmentMails: Mails und Notizen, die auf die Sendung from verweisen, verweisen danach auf to.
+func (s *Store) MoveShipmentMails(from, to string) error {
+	if _, err := s.DB.Exec(`UPDATE mails SET shipment_id = ? WHERE shipment_id = ?`, to, from); err != nil {
+		return err
+	}
+	_, err := s.DB.Exec(`UPDATE jobs SET result = REPLACE(result, ?, ?) WHERE result LIKE ?`, `"`+from+`"`, `"`+to+`"`, `%"`+from+`"%`)
 	return err
 }
 

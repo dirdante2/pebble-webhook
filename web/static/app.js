@@ -592,6 +592,7 @@ const routen = [
   [/^\/status\/gedaechtnis\/begriff\/neu$/, 'gedaechtnisBearbeiten', () => zeigeBegriffBearbeiten('')],
   [/^\/status\/gedaechtnis\/begriff\/([0-9a-f]+)\/bearbeiten$/, 'gedaechtnisBearbeiten', zeigeBegriffBearbeiten],
   [/^\/pebble$/, 'pebble', zeigePebble],
+  [/^\/pebble\/gesten$/, 'gesten', zeigeGesten],
   [/^\/status\/tags$/, 'tagsVerwalten', zeigeTagsVerwalten],
   [/^\/konto\/theme$/, 'darstellung', zeigeDarstellung],
   [/^\/konto\/leiste$/, 'leiste', zeigeLeiste],
@@ -3144,21 +3145,21 @@ async function zeigeListe(id) {
   const male = () => {
     if (aktuell?.name !== 'liste' || aktuell.arg !== id) return;
     const offen = l.punkte.filter((p) => !p.erledigt), fertig = l.punkte.filter((p) => p.erledigt);
-    // Frisch Erledigtes bleibt eine Weile bei den aktiven Punkten, älteres steht eingeklappt unter „Vergangen“.
+    // Frisch Erledigtes bleibt eine Weile an seinem Platz zwischen den offenen Punkten, älteres steht eingeklappt unter „Vergangen“.
     const passend = (p) => passtTags(p, tags);
-    const kuerzlich = fertig.filter((p) => p.erledigt > l.vergangen_vor && passend(p)), vergangen = fertig.filter((p) => p.erledigt <= l.vergangen_vor && passend(p));
-    const aktiv = [...offen.filter(passend), ...kuerzlich];
-    // Bestellungen: offene Sendungspunkte nach Stand gruppiert wie im Verlauf; Punkte ohne Sendung oben ohne Überschrift.
-    const punkteHtml = (o, k) => {
-      if (!l.punkte.some((p) => p.sendung)) return [...o, ...k].map(punkt).join('');
-      const gruppen = [...sendungGruppiert(o.filter((p) => p.sendung), (p) => p.sendung, (p) => p.sendung.status_zeit || p.angelegt), [tx('Erledigt'), k]];
-      return o.filter((p) => !p.sendung).map(punkt).join('')
+    const vergangen = fertig.filter((p) => p.erledigt <= l.vergangen_vor && passend(p));
+    const aktiv = l.punkte.filter((p) => (!p.erledigt || p.erledigt > l.vergangen_vor) && passend(p));
+    // Bestellungen: Sendungspunkte nach Stand gruppiert wie im Verlauf; Punkte ohne Sendung oben ohne Überschrift.
+    const punkteHtml = (ps) => {
+      if (!l.punkte.some((p) => p.sendung)) return ps.map(punkt).join('');
+      const gruppen = sendungGruppiert(ps.filter((p) => p.sendung), (p) => p.sendung, (p) => p.sendung.status_zeit || p.angelegt);
+      return ps.filter((p) => !p.sendung).map(punkt).join('')
         + gruppen.filter(([, liste]) => liste.length).map(([name, liste, alarm]) => T`<div class="tag${alarm ? ' alarm' : ''}">${name}</div>${liste.map(punkt).join('')}`).join('');
     };
     seite.innerHTML = T`${krumen([[tx('Listen'), '/listen'], [gruppenTitel(l.projekt), gruppenPfad(l.projekt)], [`${l.nr ? `L${l.nr} ` : ''}${l.name}`]])}
       <h1>${listenNr(l)}${esc(l.name)}</h1><div class="leise">${l.projekt ? T`Gruppe ${esc(l.projekt)} · ` : ''}${offen.length} offen · ${fertig.length} erledigt</div>
       ${l.beschreibung ? T`<p class="leise">${esc(l.beschreibung)}</p>` : ''}<div id="tagleiste" class="tagleiste" hidden></div>
-      ${aktiv.length ? punkteHtml(offen.filter(passend), kuerzlich) : T`<p class="leer">${tags.length ? tx('Keine offenen Punkte mit diesen Tags.') : fertig.length ? tx('Alles erledigt.') : tx('Die Liste ist leer.')}</p>`}
+      ${aktiv.length ? punkteHtml(aktiv) : T`<p class="leer">${tags.length ? tx('Keine offenen Punkte mit diesen Tags.') : fertig.length ? tx('Alles erledigt.') : tx('Die Liste ist leer.')}</p>`}
       ${vergangen.length ? T`<div class="leiste"><button class="btn klein" data-vergangen="1">${vergangeneZeigen ? tx('Vergangene ausblenden') : T`Vergangene anzeigen (${vergangen.length})`}</button></div>
         ${vergangeneZeigen ? T`<h2>Vergangen</h2>${vergangen.map(punkt).join('')}` : ''}` : ''}
       <div class="leiste">${l.joplin_id ? T`<a class="btn" href="joplin://x-callback-url/openNote?id=${esc(l.joplin_id)}" target="_self">In Joplin öffnen</a>` : ''}<a class="btn" href="/liste/${id}/bearbeiten">Bearbeiten</a><button class="btn gefahr" data-liste-weg="1">Liste löschen</button></div>`;
@@ -7200,8 +7201,9 @@ function pebbleSeite(d) {
     <span>${geheim ? T`<button class="btn klein" data-zeigen="${schluessel}">Anzeigen</button> ` : ''}<button class="btn klein" data-kopieren="${schluessel}">Kopieren</button></span></div>
     <div class="link" id="wert-${schluessel}">${geheim ? '••••••••••••••••' : esc(d[schluessel])}</div></div>`;
   return T`<h1>Pebble-App</h1>
-    <dl><dt>Halten</dt><dd>${esc(MODUS[d.halten])}</dd><dt>Klick + Halten</dt><dd>${esc(MODUS[d.doppelklick_halten])}</dd>
+    <dl><dt>Halten</dt><dd>${esc(d.halten.map((a) => GESTEN_AKTION[a].name).join(', '))}</dd><dt>Klick + Halten</dt><dd>${esc(d.doppelklick_halten.map((a) => GESTEN_AKTION[a].name).join(', '))}</dd>
       <dt>Transkription</dt><dd>${esc(tx(TRANSKRIPTION[d.transkription] || d.transkription))}</dd></dl>
+    <div class="leiste"><a class="btn" href="/pebble/gesten">Ring-Gesten belegen</a></div>
     <h2>Einrichten</h2>
     <p class="leise">In der Pebble-App unter Index 01 → Webhooks, für beide Gesten gleich eintragen.</p>
     ${wert(tx('Webhook-URL'), 'url')}
@@ -7741,7 +7743,7 @@ async function zeigeEinrichten() {
 // ---------- Menü (Hamburger links): drei Hauptseiten, darunter ihre Unterseiten ----------
 
 // Seite → Bereich im Menü.
-const BEREICH = { sendung: 'verlauf', sendungBearbeiten: 'verlauf', zugang: 'status', zugangCode: 'status', nutzer: 'system', nutzerNeu: 'system', einladung: 'system', neuEinladen: 'system', nutzerBearbeiten: 'system', backupHochladen: 'system', systemschluessel: 'system', kalender: 'status', mcp: 'status', ring: 'status', ringBearbeiten: 'status', joplin: 'status', einstellungBearbeiten: 'status', darstellung: 'status', geraetNeu: 'status', tagsVerwalten: 'status', kosten: 'status', papierkorb: 'status', update: 'system', backups: 'system', einstellungen: 'status', einstellungenBearbeiten: 'status', pebble: 'status', gedaechtnis: 'status', gedaechtnisBearbeiten: 'status', liste: 'listen', verschieben: 'listen', listeBearbeiten: 'listen', gruppeBearbeiten: 'listen', eintrag: 'verlauf', planung: 'verlauf', tags: 'verlauf', antwort: 'verlauf', umhaengen: 'verlauf', wortlaut: 'verlauf', einsortieren: 'verlauf', suche: 'verlauf' };
+const BEREICH = { sendung: 'verlauf', sendungBearbeiten: 'verlauf', zugang: 'status', zugangCode: 'status', nutzer: 'system', nutzerNeu: 'system', einladung: 'system', neuEinladen: 'system', nutzerBearbeiten: 'system', backupHochladen: 'system', systemschluessel: 'system', kalender: 'status', mcp: 'status', ring: 'status', ringBearbeiten: 'status', joplin: 'status', einstellungBearbeiten: 'status', darstellung: 'status', geraetNeu: 'status', tagsVerwalten: 'status', kosten: 'status', papierkorb: 'status', update: 'system', backups: 'system', einstellungen: 'status', einstellungenBearbeiten: 'status', pebble: 'status', gesten: 'status', gedaechtnis: 'status', gedaechtnisBearbeiten: 'status', liste: 'listen', verschieben: 'listen', listeBearbeiten: 'listen', gruppeBearbeiten: 'listen', eintrag: 'verlauf', planung: 'verlauf', tags: 'verlauf', antwort: 'verlauf', umhaengen: 'verlauf', wortlaut: 'verlauf', einsortieren: 'verlauf', suche: 'verlauf' };
 const lokal = (k, v = '') => { try { return localStorage.getItem(k) ?? v; } catch { return v; } };
 let alleGruppenZeigen = false;
 // menueTeile: Bereiche des Menüs mit ihren Links (alleGruppen: ohne Kappung auf 5). Je Link id = Schlüssel in der
@@ -7795,7 +7797,7 @@ function maleMenue() {
   const link = (k, x) => (x.knopf ? T`<button type="button" class="${k} mehr" ${x.knopf}><span>${esc(x.name)}</span></button>` : x.leer && !x.an ? T`<span class="${k} gesperrt" aria-disabled="true"><span>${esc(x.name)}</span>${x.extra || ''}</span>` : linkAktiv(k, x));
   const linkAktiv = (k, x) => T`<a class="${k}${x.an ? ' aktiv' : ''}" href="${x.href}"${x.setze ? T` data-setze="${x.setze[0]}" data-wert="${esc(x.setze[1])}"` : ''}${x.an ? ' aria-current="page"' : ''}><span>${esc(x.name)}</span>${x.extra || ''}</a>`;
   // Fuß: Nutzung, Name (führt zu den Benutzereinstellungen) mit Abmelden rechts, Version und Spenden.
-  const nutzerSeiten = ['agent', 'agentKoppeln', 'agentEinstellungen', 'agentAuftrag', 'pebble', 'konto', 'zugangCode', 'geraetNeu', 'mcp', 'tokenNeu', 'kalender', 'email', 'emailWerbung', 'webhooks', 'webhook', 'benachrichtigungen', 'darstellung', 'leiste'];
+  const nutzerSeiten = ['agent', 'agentKoppeln', 'agentEinstellungen', 'agentAuftrag', 'pebble', 'gesten', 'konto', 'zugangCode', 'geraetNeu', 'mcp', 'tokenNeu', 'kalender', 'email', 'emailWerbung', 'webhooks', 'webhook', 'benachrichtigungen', 'darstellung', 'leiste'];
   const nutzerAktiv = nutzerSeiten.includes(name);
   nav.innerHTML = T`${teile.map((t) => T`<div class="menuegruppe">${link('menuehaupt', { ...t, an: bereich === t.id })}${t.unter.map((u) => link('menueunter', u)).join('')}</div>`).join('')}
     <div class="menuefuss">${ringBalkenHtml()}
@@ -7966,6 +7968,118 @@ async function zeigeLeiste() {
   const hoerer = [['pointerdown', greife], ['pointermove', ziehe], ['pointerup', lasse], ['pointercancel', lasse], ['keydown', taste], ['toggle', geklappt, true]];
   for (const h of hoerer) seite.addEventListener(...h);
   aufraeumen = () => { seite.onclick = null; zug = null; for (const h of hoerer) seite.removeEventListener(...h); };
+}
+// Pebble-App › Ring-Gesten: je Geste die Aktionen, die sie auslösen kann. Karten ziehen zwischen „Halten“ (links),
+// „Klick + Halten“ (rechts) und „Inaktiv“ (unten); jede Änderung wird sofort gespeichert.
+const GESTEN_AKTION = { diktat: { name: tx('Notiz'), text: tx('Gedanke, Liste, Aufgabe'), icon: 'art:diktat' }, termin: { name: tx('Termin'), text: tx('mit Datum oder Uhrzeit'), icon: 'art:termin' },
+  planung: { name: tx('Planung'), text: tx('Recherche mit Antwort'), icon: 'art:planung' }, aktion: { name: tx('Aktion'), text: tx('Befehl an den Agenten'), icon: 'art:aktion' } };
+async function zeigeGesten() {
+  seite.innerHTML = T`${kontoReiter('pebble')}<p class="leer">Lädt …</p>`;
+  let d;
+  try { d = await api('/api/gesten'); } catch (f) {
+    if (f instanceof NetzFehler) { if (aktuell?.name === 'gesten') seite.innerHTML = T`${kontoReiter('pebble')}<p class="leer">Offline – die Belegung braucht eine Verbindung.</p>`; return; }
+    throw f;
+  }
+  if (aktuell?.name !== 'gesten') return;
+  let zug = null, kette = Promise.resolve();
+  const felder = { halten: tx('Halten'), klick_halten: tx('Klick + Halten') };
+  const inaktiv = () => d.aktionen.filter((a) => !d.halten.includes(a) && !d.klick_halten.includes(a));
+  const male = () => {
+    if (aktuell?.name !== 'gesten') return;
+    const karte = (a, feld, nr) => T`<div class="gestenkarte" tabindex="0" role="button" data-aktion="${a}" data-von="${feld}" aria-label="${esc(tx('{0} verschieben (Pfeiltasten)', GESTEN_AKTION[a].name))}">
+        ${leisteSymbol(GESTEN_AKTION[a].icon)}<span><strong>${nr ? `${nr}. ` : ''}${esc(GESTEN_AKTION[a].name)}</strong><small class="beschreibung">${esc(GESTEN_AKTION[a].text)}</small>${a === 'aktion' && !d.agent_bereit ? T('<small class="warnung">Kein Agent gekoppelt</small>') : ''}</span></div>`;
+    const spalte = (feld) => T`<section class="gestenfeld" data-feld="${feld}"><h2>${esc(felder[feld])}</h2>
+        <p class="leise">${esc(d[feld].length > 1 ? tx('Die KI wählt, oben hat Vorrang') : tx('Immer diese Aktion'))}</p>${d[feld].map((a, i) => karte(a, feld, d[feld].length > 1 ? i + 1 : 0)).join('')}</section>`;
+    const aus = inaktiv();
+    seite.innerHTML = T`${kontoReiter('pebble')}${krumen([[tx('Pebble-App'), '/pebble'], [tx('Ring-Gesten')]])}<h1>Ring-Gesten</h1>
+      <p class="leise">Aktionen in eine Spalte ziehen, nach unten zum Abschalten. Die Reihenfolge zählt bei der Wahl mit. Gilt für neue Aufnahmen.</p>
+      <div class="gestenbrett">${spalte('halten')}${spalte('klick_halten')}
+        <section class="gestenfeld inaktiv" data-feld="inaktiv"><h2>Inaktiv</h2>${aus.length ? aus.map((a) => karte(a, 'inaktiv')).join('') : T('<p class="leise">Keine</p>')}</section><span class="gestenbalken" hidden></span></div>`;
+  };
+  // pos = Platz in der Zielspalte (ohne die gezogene Karte).
+  const verschiebe = (a, von, nach, pos = 99) => {
+    if (von === nach && (nach === 'inaktiv' || d[von].indexOf(a) === Math.min(pos, d[von].length - 1))) return;
+    if (von !== nach && von !== 'inaktiv' && d[von].length === 1) { melde(tx('Jede Geste braucht mindestens eine Aktion')); return; }
+    if (von !== 'inaktiv') d[von] = d[von].filter((x) => x !== a);
+    if (nach === 'inaktiv') for (const f of ['halten', 'klick_halten']) { if (d[f].length > 1) d[f] = d[f].filter((x) => x !== a); }
+    else { d[nach] = d[nach].filter((x) => x !== a); d[nach].splice(pos, 0, a); }
+    male();
+    const body = { halten: d.halten, klick_halten: d.klick_halten };
+    kette = kette.then(async () => {
+      try { await api('/api/gesten', { method: 'PUT', body }); } catch (f) { melde(f.message); if (aktuell?.name === 'gesten') await zeigeGesten(); }
+    });
+  };
+  male();
+  // Ziehen mit Maus und Finger ab 6 px; das Ziel ist das Feld unter dem Zeiger.
+  const zielFeld = (ev) => {
+    for (const f of seite.querySelectorAll('.gestenfeld')) {
+      const r = f.getBoundingClientRect();
+      if (ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom) return f;
+    }
+    return null;
+  };
+  // Platz in der Spalte: vor der ersten Karte, deren Mitte unter dem Zeiger liegt.
+  const zielPlatz = (f, ev, el) => {
+    const karten = [...f.querySelectorAll('.gestenkarte')].filter((k) => k !== el);
+    const i = karten.findIndex((k) => { const r = k.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; });
+    return { karten, pos: i < 0 ? karten.length : i };
+  };
+  const hell = (f, ev, el) => {
+    seite.querySelectorAll('.gestenfeld').forEach((x) => x.classList.toggle('ziel', x === f));
+    // Balken in der Lücke, frei über dem Brett: die übrigen Karten bleiben stehen.
+    const balken = seite.querySelector('.gestenbalken');
+    balken.hidden = true;
+    if (!f || f.dataset.feld === 'inaktiv') return;
+    const { karten, pos } = zielPlatz(f, ev, el), feld = f.dataset.feld;
+    if (!karten.length || (el.dataset.von === feld && d[feld].indexOf(el.dataset.aktion) === pos)) return; // bleibt, wo sie ist
+    const brett = balken.parentElement.getBoundingClientRect(), r = (karten[pos] || karten.at(-1)).getBoundingClientRect();
+    balken.style.left = `${r.left - brett.left}px`;
+    balken.style.width = `${r.width}px`;
+    balken.style.top = `${(karten[pos] ? r.top - 3 : r.bottom + 3) - brett.top}px`;
+    balken.hidden = false;
+  };
+  const greife = (ev) => {
+    const el = ev.target.closest('.gestenkarte');
+    if (zug || !el || ev.button > 0) return;
+    zug = { el, id: ev.pointerId, x: ev.clientX, y: ev.clientY };
+  };
+  const ziehe = (ev) => {
+    if (!zug || ev.pointerId !== zug.id) return;
+    const dx = ev.clientX - zug.x, dy = ev.clientY - zug.y;
+    if (!zug.aktiv) {
+      if (Math.hypot(dx, dy) <= 6) return;
+      zug.aktiv = true;
+      zug.el.classList.add('ziehen');
+      try { zug.el.setPointerCapture(zug.id); } catch { /* schon losgelassen */ }
+    }
+    zug.el.style.transform = `translate(${dx}px, ${dy}px)`;
+    const f = zielFeld(ev);
+    hell(f, ev, zug.el);
+  };
+  const lasse = (ev) => {
+    if (!zug || ev.pointerId !== zug.id) return;
+    const z = zug, f = zielFeld(ev);
+    zug = null;
+    if (!z.aktiv) return;
+    hell(null);
+    z.el.classList.remove('ziehen');
+    z.el.style.transform = '';
+    if (f && ev.type === 'pointerup') verschiebe(z.el.dataset.aktion, z.el.dataset.von, f.dataset.feld, zielPlatz(f, ev, z.el).pos);
+  };
+  // Tastatur: links/rechts = Spalte, hoch/runter = Platz, unterhalb des letzten = inaktiv.
+  const taste = (ev) => {
+    const el = ev.target.closest('.gestenkarte');
+    if (!el || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(ev.key)) return;
+    ev.preventDefault();
+    const a = el.dataset.aktion, von = el.dataset.von, i = von === 'inaktiv' ? -1 : d[von].indexOf(a);
+    if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') { const nach = ev.key === 'ArrowLeft' ? 'halten' : 'klick_halten'; if (von !== nach) verschiebe(a, von, nach); }
+    else if (ev.key === 'ArrowUp') { if (i > 0) verschiebe(a, von, von, i - 1); }
+    else if (i >= 0) { if (i < d[von].length - 1) verschiebe(a, von, von, i + 1); else verschiebe(a, von, 'inaktiv'); }
+    seite.querySelector(`.gestenkarte[data-aktion="${a}"]`)?.focus();
+  };
+  const hoerer = [['pointerdown', greife], ['pointermove', ziehe], ['pointerup', lasse], ['pointercancel', lasse], ['keydown', taste]];
+  for (const h of hoerer) seite.addEventListener(...h);
+  aufraeumen = () => { zug = null; for (const h of hoerer) seite.removeEventListener(...h); };
 }
 const ABMELDEN = T('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>');
 const ZAHNRAD = T('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>');
@@ -8181,10 +8295,10 @@ const sendungUeberfaellig = (s) => {
 const sendungKlasse = (s) => (sendungUeberfaellig(s) ? 'fehler' : SENDUNG_KLASSE[s.status] || 'neutral');
 const sendungTitel = (s) => s.haendler || s.paketdienst || tx('Sendung');
 const sendungArtikel = (s) => (s.artikel || []).map((a) => (a.menge > 1 ? `${a.menge} × ${a.name}` : a.name)).join(', ');
-// Einzelpreis „12,99 €“ (Euro); 0/fehlend = unbekannt.
-const sendungPreis = (p) => (p > 0 ? `${p.toLocaleString(LOCALE, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €` : '');
+// Einzelpreis „12,99 €“ oder „1,00 USD“ (ohne Währung = Euro, nie umgerechnet); 0/fehlend = unbekannt.
+const sendungPreis = (a) => (a.preis > 0 ? `${a.preis.toLocaleString(LOCALE, { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false })} ${a.waehrung || '€'}` : '');
 // Artikelzeile mit Menge und Preis: „2 × Kabel à 12,99 €“ (auch Format des Bearbeiten-Felds).
-const sendungArtikelZeile = (a) => `${a.menge > 1 ? `${a.menge} × ` : ''}${a.name}${a.preis > 0 ? ` à ${sendungPreis(a.preis)}` : ''}`;
+const sendungArtikelZeile = (a) => `${a.menge > 1 ? `${a.menge} × ` : ''}${a.name}${a.preis > 0 ? ` à ${sendungPreis(a)}` : ''}`;
 const sendungNummer = (s) => (s.sendungsnummer ? (s.link ? T`<a href="${esc(s.link)}" target="_blank" rel="noopener">${esc(s.sendungsnummer)}</a>` : esc(s.sendungsnummer)) : '');
 // Text und Tooltip des Stands – gleich für Badge (Notiz, Listenpunkt) und Chip (Verlaufskarte).
 const sendungStandText = (s) => `${s.status_name || s.status}${sendungUeberfaellig(s) ? ` · ${tx('überfällig')}` : ''}`;
@@ -8256,16 +8370,16 @@ async function zeigeSendungBearbeiten(id) {
     ${feld('sadresse', tx('Lieferadresse'), s.adresse, 160)}<p class="leise">Straße Hausnummer, PLZ Ort</p>
     ${feld('sablage', tx('Ablageort'), s.ablageort, 120)}
     <label for="sartikel">Artikel</label><textarea id="sartikel" rows="4" placeholder="2 × USB-C-Kabel à 4,99 €">${esc((s.artikel || []).map(sendungArtikelZeile).join('\n'))}</textarea>
-    <p class="leise">Je Zeile ein Artikel, Preis je Stück mit „à“. Ein von Hand gesetzter Stand gilt, bis eine neuere Mail kommt.</p>
+    <p class="leise">Je Zeile ein Artikel, Preis je Stück mit „à“ (€ oder Währung, z. B. USD). Ein von Hand gesetzter Stand gilt, bis eine neuere Mail kommt.</p>
     <div class="leiste"><button class="btn haupt" id="ssichern">Speichern</button><a class="btn" href="/eintrag/${s.notiz}">Abbrechen</a></div>`;
   document.getElementById('ssichern').onclick = async (ev) => {
     const wert = (fid) => document.getElementById(fid).value.trim();
     const artikel = wert('sartikel').split('\n').map((z) => z.trim()).filter(Boolean).map((z) => {
-      const p = z.match(/^(.*?)\s+à\s+(\d+(?:[.,]\d{1,2})?)\s*€?$/);
-      const preis = p ? Number(p[2].replace(',', '.')) : 0;
+      const p = z.match(/^(.*?)\s+à\s+(\d+(?:[.,]\d{1,2})?)\s*([A-Za-z]{3}|[^\s\w.,]{1,3}|US\$)?$/);
+      const preis = p ? Number(p[2].replace(',', '.')) : 0, waehrung = p?.[3] || '';
       if (p) z = p[1].trim();
       const m = z.match(/^(\d+)\s*[×x*]\s*(.+)$/i);
-      return m ? { name: m[2].trim(), menge: Number(m[1]), preis } : { name: z, menge: 1, preis };
+      return m ? { name: m[2].trim(), menge: Number(m[1]), preis, waehrung } : { name: z, menge: 1, preis, waehrung };
     });
     ev.target.disabled = true;
     try {

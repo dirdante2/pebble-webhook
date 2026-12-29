@@ -197,6 +197,10 @@ var assignSchema = map[string]any{
 // assign hängt eine Planungs-Runde an eine Planung: feste Vorgabe → Schlüsselwort → KI → neu.
 func (a *App) assign(ctx context.Context, j *store.Job) error {
 	attach := func(p *store.Planning, how string) error {
+		// Aus einer Notiz erkannt: die Runde trägt keine eigene Nummer (eine neue Planung hat sie übernommen).
+		if err := a.DB.ClearJobNr(j); err != nil {
+			return err
+		}
 		n, err := a.DB.NextRoundNo(p.ID)
 		if err != nil {
 			return err
@@ -208,7 +212,7 @@ func (a *App) assign(ctx context.Context, j *store.Job) error {
 		return nil
 	}
 	create := func(how string) error {
-		p, err := a.DB.CreatePlanning()
+		p, err := a.DB.CreatePlanning(j)
 		if err != nil {
 			return err
 		}
